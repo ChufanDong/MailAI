@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReadMailForMe — Dashboard</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #18181b;
+      --surface-2: #1f1f23;
+      --elevated: #27272a;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.12);
+      --text: #fafafa;
+      --text-muted: #a1a1aa;
+      --text-faint: #71717a;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    .app-shell {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3rem;
+    }
+    @media (min-width: 640px) {
+      .app-shell { padding: 2rem 1.75rem 3.5rem; }
+    }
+    .app-hero {
+      margin-bottom: 1.75rem;
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .app-hero h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0 0 0.5rem 0;
+      color: var(--text);
+    }
+    .app-hero .tagline {
+      margin: 0;
+      max-width: 52ch;
+      color: var(--text-muted);
+      font-size: 0.875rem;
+      line-height: 1.6;
+    }
+    .app-hero .tagline strong { color: #d4d4d8; font-weight: 600; }
+    .app-hero .tagline code {
+      font-size: 0.8125rem;
+      padding: 0.1em 0.35em;
+      border-radius: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1.75rem;
+    }
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.65rem;
+    }
+    .toolbar-hint {
+      width: 100%;
+      margin: 0;
+      font-size: 0.8125rem;
+      color: var(--text-faint);
+      order: 3;
+    }
+    .toolbar-hint code {
+      font-size: 0.75rem;
+      padding: 0.08em 0.3em;
+      border-radius: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    #status {
+      flex: 1;
+      min-width: min(100%, 280px);
+      margin: 0;
+      padding: 0.65rem 0.85rem;
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      font-size: 0.75rem;
+      line-height: 1.45;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      max-height: 5.5rem;
+      overflow: auto;
+      box-shadow: var(--shadow);
+    }
+    .layout-grid {
+      display: grid;
+      gap: 1.5rem;
+      align-items: start;
+    }
+    @media (min-width: 1080px) {
+      .layout-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+        gap: 1.75rem;
+      }
+      .col-ai {
+        position: sticky;
+        top: 1.25rem;
+        max-height: calc(100vh - 2.5rem);
+        overflow-y: auto;
+        padding-right: 0.25rem;
+      }
+      .col-ai::-webkit-scrollbar { width: 6px; }
+      .col-ai::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 1rem 1.15rem 0.85rem;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, rgba(255,255,255,0.03) 0%, transparent 100%);
+    }
+    .eyebrow {
+      display: block;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-faint);
+      margin-bottom: 0.35rem;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 1.0625rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .panel-body { padding: 1rem 1.15rem 1.15rem; }
+    .badge {
+      font-size: 0.625rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent-hover);
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.25);
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
+    }
+    .row {
+      display: flex;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      align-items: center;
+      margin: 0.85rem 0 0;
+    }
+    .row:first-child { margin-top: 0; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 0.5rem 1rem;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.8125rem;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:active:not(:disabled) { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-ghost {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+    pre:not(#status) {
+      background: var(--surface-2);
+      padding: 1rem;
+      border-radius: var(--radius-sm);
+      overflow: auto;
+      font-size: 0.8125rem;
+      border: 1px solid var(--border);
+    }
+    .email-list { display: flex; flex-direction: column; gap: 0.65rem; }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1rem 1.05rem;
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .card:hover {
+      border-color: rgba(59, 130, 246, 0.35);
+      background: #232328;
+    }
+    .card:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .meta { color: var(--text-faint); font-size: 0.8125rem; margin-bottom: 0.35rem; }
+    .sub { font-weight: 600; margin-bottom: 0.25rem; color: var(--text); }
+    .hint { color: var(--text-muted); font-size: 0.8125rem; line-height: 1.55; margin: 0 0 0.75rem 0; }
+    a { color: var(--accent-hover); }
+    .kv-list { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.3rem; }
+    .kv {
+      display: grid;
+      grid-template-columns: 5.2rem 1fr;
+      gap: 0.35rem 0.65rem;
+      font-size: 0.8125rem;
+      align-items: start;
+    }
+    .kv .k { color: var(--text-faint); }
+    .kv .v { color: #d4d4d8; word-break: break-word; }
+    .card .sub { font-size: 0.9375rem; margin-bottom: 0.45rem; line-height: 1.35; }
+    .preview {
+      margin-top: 0.65rem;
+      padding-top: 0.65rem;
+      border-top: 1px solid var(--border);
+    }
+    .preview-label {
+      font-size: 0.625rem;
+      color: var(--text-faint);
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      margin-bottom: 0.35rem;
+      font-weight: 600;
+    }
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      max-width: 720px;
+      width: 100%;
+      max-height: 88vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
+    }
+    .modal-hd {
+      padding: 1.1rem 1.15rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-hd .sub { margin: 0 0 0.35rem 0; font-size: 1.05rem; font-weight: 600; }
+    .modal-bd { padding: 1rem 1.15rem; overflow: auto; flex: 1; font-size: 0.875rem; line-height: 1.55; }
+    #modal-body { white-space: pre-wrap; word-break: break-word; color: var(--text); }
+    #modal-body a, .body-cleaned a {
+      color: #93c5fd;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    #modal-body a:hover, .body-cleaned a:hover { color: #bfdbfe; }
+    .modal-ft {
+      padding: 0.85rem 1.15rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 0.45rem;
+    }
+    .modal-meta-block { margin-top: 0.65rem; }
+    .modal-meta-block .kv { margin-bottom: 0.3rem; }
+    .modal-body-wrap {
+      border-top: 1px solid var(--border);
+      margin-top: 0.85rem;
+      padding-top: 0.85rem;
+    }
+    .modal-body-wrap:first-of-type { border-top: none; margin-top: 0; padding-top: 0; }
+    .modal-body-label {
+      color: var(--text-faint);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 0.4rem;
+    }
+    .ai-stack .panel { margin-bottom: 0.85rem; }
+    .ai-stack .panel:last-child { margin-bottom: 0; }
+    .subpanel {
+      margin-top: 1rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+    }
+    .subpanel:first-of-type { margin-top: 0; padding-top: 0; border-top: none; }
+    .subpanel-head {
+      margin-bottom: 0.65rem;
+    }
+    .subpanel-head h3 {
+      margin: 0;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      color: #e4e4e7;
+    }
+    .field-label {
+      display: block;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-faint);
+      margin: 0.75rem 0 0.4rem 0;
+    }
+    .field-label:first-of-type { margin-top: 0.25rem; }
+    .ai-textarea, .ai-input {
+      width: 100%;
+      box-sizing: border-box;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.7rem;
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      font-size: 0.8125rem;
+      transition: border-color 0.15s ease;
+    }
+    .ai-textarea:focus, .ai-input:focus {
+      outline: none;
+      border-color: rgba(59, 130, 246, 0.5);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+    }
+    .ai-textarea { resize: vertical; min-height: 160px; line-height: 1.5; }
+    .ai-strip {
+      margin-top: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      border-left: 3px solid var(--accent);
+      padding-left: 0.55rem;
+      line-height: 1.45;
+    }
+    .ai-json-wrap {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.75rem;
+      font-size: 0.75rem;
+      line-height: 1.45;
+      overflow: auto;
+      max-height: 220px;
+    }
+    .ai-json-wrap pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, monospace;
+      border: none;
+      padding: 0;
+      background: transparent;
+    }
+    .ai-json-empty { color: var(--text-faint); font-style: italic; }
+    .brief-output {
+      margin-top: 0.45rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.85rem;
+      max-height: 360px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      color: var(--text);
+      font-family: inherit;
+    }
+    .num-in {
+      width: 3.5rem;
+      padding: 0.35rem 0.4rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.8125rem;
+    }
+    .num-in.wide { width: 4.5rem; }
+    .chat-log {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      height: 300px;
+      overflow-y: auto;
+      padding: 0.75rem;
+      margin-top: 0.45rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+    .chat-bubble { max-width: 94%; }
+    .chat-bubble.chat-user { align-self: flex-end; text-align: right; }
+    .chat-bubble.chat-ai { align-self: flex-start; }
+    .chat-role {
+      font-size: 0.625rem;
+      color: var(--text-faint);
+      margin-bottom: 0.12rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 600;
+    }
+    .chat-text {
+      display: inline-block;
+      text-align: left;
+      padding: 0.45rem 0.7rem;
+      border-radius: 12px;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .chat-user .chat-text {
+      background: rgba(59, 130, 246, 0.22);
+      border: 1px solid rgba(59, 130, 246, 0.25);
+      border-bottom-right-radius: 4px;
+    }
+    .chat-ai .chat-text {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+    .chat-input-row { display: flex; gap: 0.5rem; margin-top: 0.55rem; align-items: flex-end; }
+    .chat-input-row textarea { flex: 1; min-height: 52px; resize: vertical; }
+    .inline-field {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
+    .field-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem 1rem;
+      margin-top: 0.65rem;
+      align-items: flex-end;
+    }
+    .field-row .grow { flex: 1; min-width: 160px; }
+    .field-row .grow-wide { flex: 2; min-width: 220px; }
+    .modal-body-label .muted { color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: normal; font-size: 0.8125rem; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-hero">
+      <h1>ReadMailForMe</h1>
+      <p class="tagline">列表与详情为入库时的<strong>清洗后正文</strong>：HTML 已去图与媒体，链接为 <code>[文字](URL)</code>；数据来自本地 <code>emails.db</code>。</p>
+    </header>
+
+    <div class="toolbar">
+      <div class="toolbar-actions">
+        <button id="btn-fetch" type="button">抓取未读</button>
+        <button id="btn-list" type="button" class="btn-ghost">刷新列表</button>
+      </div>
+      <pre id="status">就绪</pre>
+      <p class="toolbar-hint">配置 <code>.env</code> 后使用「抓取未读」。API Key 仅写在 <code>AI_API_KEY</code>，不经网页上传。</p>
+    </div>
+
+    <div class="layout-grid">
+      <div class="col-mail">
+        <section class="panel" aria-labelledby="dash-title">
+          <div class="panel-head">
+            <span class="eyebrow">收件箱</span>
+            <h2 id="dash-title"><span>清洗后邮件</span> <span class="badge">Cleaned</span></h2>
+          </div>
+          <div class="panel-body">
+            <div id="list" class="email-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="col-ai" aria-label="AI 与模型设置">
+        <div class="ai-stack">
+          <section class="panel" aria-labelledby="ai-title">
+            <div class="panel-head">
+              <span class="eyebrow">模型与摘要</span>
+              <h2 id="ai-title"><span>AI 秘书</span> <span class="badge">JSON</span></h2>
+            </div>
+            <div class="panel-body">
+              <p id="ai-key-hint" class="hint" style="margin-top:0"></p>
+              <p class="hint">保存单封摘要 System Prompt、模型与 Base URL（OpenAI 兼容）至本地数据库。</p>
+              <label class="field-label" for="ai-prompt">单封邮件摘要 · System Prompt</label>
+              <textarea id="ai-prompt" class="ai-textarea" placeholder="加载中…"></textarea>
+              <div class="field-row">
+                <div class="grow">
+                  <label class="field-label" for="ai-model">Model</label>
+                  <input type="text" id="ai-model" class="ai-input" autocomplete="off" />
+                </div>
+                <div class="grow-wide">
+                  <label class="field-label" for="ai-base-url">Base URL</label>
+                  <input type="text" id="ai-base-url" class="ai-input" placeholder="https://api.deepseek.com" autocomplete="off" />
+                </div>
+              </div>
+              <div class="row">
+                <button type="button" id="btn-ai-save">保存设置</button>
+                <button type="button" id="btn-ai-run" class="btn-ghost">批量摘要</button>
+                <label class="inline-field" for="ai-run-limit">最多 <input type="number" id="ai-run-limit" class="num-in" value="10" min="1" max="50" /> 封</label>
+              </div>
+
+              <div class="subpanel" aria-labelledby="brief-title">
+                <div class="subpanel-head">
+                  <h3 id="brief-title"><span>一键简报</span> <span class="badge">Batch</span></h3>
+                </div>
+                <p class="hint">独立 Prompt：合并多封（最近入库优先），输出 Markdown。</p>
+                <label class="field-label" for="brief-prompt">简报 System Prompt</label>
+                <textarea id="brief-prompt" class="ai-textarea" style="min-height:120px" placeholder="加载中…"></textarea>
+                <div class="row">
+                  <label class="inline-field" for="brief-limit">最近 <input type="number" id="brief-limit" class="num-in" value="10" min="1" max="30" /> 封</label>
+                  <label class="inline-field" for="brief-max-body">每封最多 <input type="number" id="brief-max-body" class="num-in wide" value="3500" min="500" max="16000" /> 字</label>
+                  <button type="button" id="btn-brief-run">生成简报</button>
+                  <button type="button" id="btn-brief-save" class="btn-ghost">仅存 Prompt</button>
+                </div>
+                <label class="field-label">简报输出</label>
+                <pre id="brief-output" class="brief-output">（尚无简报，生成后会显示在此）</pre>
+                <p id="brief-meta" class="hint" style="margin-top:0.4rem;margin-bottom:0"></p>
+              </div>
+
+              <div class="subpanel" aria-labelledby="chat-title">
+                <div class="subpanel-head">
+                  <h3 id="chat-title"><span>AI 对话</span> <span class="badge">Chat</span></h3>
+                </div>
+                <p class="hint">多轮对话；上下文仅在本标签保留。可说「生成近 N 封简报」「未读邮件简报」等，由工具从本地库或 IMAP 未读执行；亦可按 <code>[ID: …]</code> 拉全文（Function Calling）。</p>
+                <label class="field-label" for="chat-system-prompt">对话 System Prompt（人设/语气；工具规则由服务端固定追加）</label>
+                <textarea id="chat-system-prompt" class="ai-textarea" style="min-height:88px" placeholder="加载中…"></textarea>
+                <label class="field-label" for="chat-deep-prompt">深挖 System Prompt（调用 fetch_email_fulltext 拉全文后切换）</label>
+                <textarea id="chat-deep-prompt" class="ai-textarea" style="min-height:120px" placeholder="加载中…"></textarea>
+                <div class="row">
+                  <button type="button" id="btn-chat-prompt-save" class="btn-ghost">保存对话/深挖 Prompt</button>
+                  <button type="button" id="btn-chat-clear" class="btn-ghost">清空记录</button>
+                </div>
+                <label class="field-label">消息</label>
+                <div id="chat-log" class="chat-log" aria-live="polite"></div>
+                <div class="chat-input-row">
+                  <textarea id="chat-input" class="ai-textarea" style="min-height:52px" placeholder="输入… Enter 发送 · Shift+Enter 换行" rows="2"></textarea>
+                  <button type="button" id="btn-chat-send">发送</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal" role="document">
+      <div class="modal-hd">
+        <h2 class="sub" id="modal-title">邮件详情</h2>
+        <div class="modal-meta-block" id="modal-meta-block"></div>
+      </div>
+      <div class="modal-bd">
+        <div class="modal-body-wrap">
+          <div class="modal-body-label">清洗后正文 <span class="muted">（链接可点）</span></div>
+          <div id="modal-body"></div>
+        </div>
+        <div class="modal-body-wrap">
+          <div class="modal-body-label">AI 摘要 <span class="muted">（JSON）</span></div>
+          <div id="modal-ai-body" class="ai-json-wrap"><span class="ai-json-empty">暂无</span></div>
+        </div>
+      </div>
+      <div class="modal-ft">
+        <button type="button" class="btn-ghost" id="modal-ai-summarize">为此邮件生成摘要</button>
+        <button type="button" class="btn-ghost" id="modal-copy-ai">复制给 AI（元数据+正文）</button>
+        <button type="button" class="btn-ghost" id="modal-close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const listEl = document.getElementById('list');
+    /** @type {{role: string, content: string}[]} */
+    let chatMessages = [];
+    let chatSending = false;
+    function setStatus(t) { statusEl.textContent = typeof t === 'string' ? t : JSON.stringify(t, null, 2); }
+
+    /** 避免服务端返回 HTML 错误页时 r.json() 抛 SyntaxError */
+    async function fetchJson(url, options) {
+      const r = await fetch(url, options);
+      const text = await r.text();
+      try {
+        const data = text ? JSON.parse(text) : null;
+        return { ok: r.ok, status: r.status, data };
+      } catch (e) {
+        return {
+          ok: false,
+          status: r.status,
+          notJson: true,
+          textPreview: text.slice(0, 500),
+        };
+      }
+    }
+
+    async function doFetch() {
+      const btn = document.getElementById('btn-fetch');
+      btn.disabled = true;
+      setStatus('抓取中…');
+      try {
+        const out = await fetchJson('/api/fetch', { method: 'POST' });
+        if (out.notJson) {
+          setStatus({ error: '接口返回非 JSON', http_status: out.status, preview: out.textPreview });
+          return;
+        }
+        setStatus({ http_status: out.status, ...out.data });
+        await loadList();
+      } catch (e) {
+        setStatus(String(e));
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function loadList() {
+      listEl.innerHTML = '';
+      const out = await fetchJson('/api/emails?limit=50');
+      if (out.notJson) {
+        listEl.innerHTML = '<p class="hint">接口返回非 JSON（多为服务 500 或数据库文件损坏）。请<strong>重启</strong>本地服务；若仍失败，删除项目根目录的 <code>emails.db</code> 后重启（会自动重建空库）。</p><pre style="font-size:11px">' + escapeHtml(out.textPreview || '') + '</pre>';
+        setStatus(out);
+        return;
+      }
+      if (!out.ok && out.data && out.data.error) {
+        listEl.innerHTML = '<p class="hint">' + escapeHtml(out.data.detail || out.data.error) + '</p>';
+        setStatus(out.data);
+        return;
+      }
+      const j = out.data || {};
+      const items = j.items || [];
+      if (!items.length) {
+        listEl.innerHTML = '<p class="hint">暂无记录。请先配置 IMAP 并抓取。</p>';
+        return;
+      }
+      for (const it of items) {
+        const d = document.createElement('div');
+        d.className = 'card';
+        d.setAttribute('tabindex', '0');
+        d.setAttribute('role', 'button');
+        d.dataset.id = String(it.id);
+        const fromLine = it.from_display || it.from_addr || '—';
+        const aiLine = it.ai_summary_preview
+          ? '<div class="ai-strip" title="AI 摘要预览">AI · ' + escapeHtml(it.ai_summary_preview) + '</div>'
+          : '';
+        d.innerHTML =
+          '<div class="sub">' + escapeHtml(it.subject || '(无主题)') + '</div>' +
+          '<div class="kv-list">' +
+            kv('发件时间', it.date_iso || it.fetched_at || '—') +
+            kv('发件人', fromLine) +
+            kv('收件人', it.to_addrs || '—') +
+            kv('文件夹', (it.folder || '') + (it.uid ? ' · UID ' + it.uid : '')) +
+          '</div>' +
+          aiLine +
+          '<div class="preview">' +
+            '<div class="preview-label">清洗后预览</div>' +
+            '<div class="hint body-cleaned">' + renderCleanedBody(it.body_preview || '') + '</div>' +
+          '</div>';
+        d.addEventListener('click', () => openDetail(it.id));
+        d.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDetail(it.id); }
+        });
+        listEl.appendChild(d);
+      }
+    }
+    function kv(k, v) {
+      return '<div class="kv"><span class="k">' + escapeHtml(k) + '</span><span class="v">' + escapeHtml(v) + '</span></div>';
+    }
+    const modal = document.getElementById('modal');
+    const modalMetaBlock = document.getElementById('modal-meta-block');
+    const modalTitle = document.getElementById('modal-title');
+    const modalBody = document.getElementById('modal-body');
+    const modalAiBody = document.getElementById('modal-ai-body');
+    let modalCurrentId = null;
+    function closeModal() {
+      modal.classList.remove('open');
+      modalCurrentId = null;
+    }
+    async function openDetail(id) {
+      modalCurrentId = id;
+      modalBody.innerHTML = '';
+      modalBody.textContent = '加载中…';
+      modalAiBody.innerHTML = '<span class="ai-json-empty">加载中…</span>';
+      modalMetaBlock.innerHTML = '';
+      modal.classList.add('open');
+      modalTitle.textContent = '邮件详情';
+      try {
+        const out = await fetchJson('/api/emails/' + encodeURIComponent(id));
+        if (out.notJson) {
+          modalBody.textContent = '加载失败：服务器返回非 JSON（请检查服务与 emails.db）';
+          return;
+        }
+        if (!out.ok) {
+          modalBody.textContent = out.status === 404 ? '未找到该邮件' : ('加载失败: ' + out.status + (out.data && out.data.detail ? ' ' + out.data.detail : ''));
+          return;
+        }
+        const it = out.data;
+        const fromLine = it.from_display || it.from_addr || '—';
+        modalTitle.textContent = it.subject || '(无主题)';
+        modalMetaBlock.innerHTML =
+          kv('发件人', fromLine) +
+          kv('发件邮箱', it.from_addr || '—') +
+          kv('收件人', it.to_addrs || '—') +
+          kv('抄送', it.cc_addrs || '—') +
+          kv('发件时间', it.date_iso || '—') +
+          kv('入库时间', it.fetched_at || '—') +
+          kv('文件夹', it.folder || '—') +
+          kv('IMAP UID', it.uid || '—') +
+          kv('Message-ID', it.message_id || '—');
+        modalBody.innerHTML = renderCleanedBody(it.body_text || '(无正文)');
+        modalAiBody.innerHTML = it.ai_summary
+          ? formatAiJson(it.ai_summary)
+          : '<span class="ai-json-empty">暂无摘要，可点击下方「为此邮件生成摘要」</span>';
+      } catch (e) {
+        modalBody.textContent = String(e);
+      }
+    }
+    function formatAiJson(text) {
+      if (!text) return '<span class="ai-json-empty">暂无</span>';
+      try {
+        const j = JSON.parse(text);
+        return '<pre>' + escapeHtml(JSON.stringify(j, null, 2)) + '</pre>';
+      } catch {
+        return '<pre>' + escapeHtml(text) + '</pre>';
+      }
+    }
+    async function loadAiSettings() {
+      const out = await fetchJson('/api/ai/settings');
+      if (out.notJson || !out.ok || !out.data) {
+        document.getElementById('ai-key-hint').textContent = '无法加载 AI 设置';
+        return;
+      }
+      const d = out.data;
+      document.getElementById('ai-prompt').value = d.system_prompt || '';
+      document.getElementById('ai-model').value = d.model || '';
+      document.getElementById('ai-base-url').value = d.base_url || '';
+      document.getElementById('brief-prompt').value = d.brief_system_prompt || '';
+      document.getElementById('chat-system-prompt').value = d.chat_system_prompt || '';
+      document.getElementById('chat-deep-prompt').value = d.chat_deep_prompt || '';
+      const bout = document.getElementById('brief-output');
+      const bmeta = document.getElementById('brief-meta');
+      if (d.last_brief) {
+        bout.textContent = d.last_brief;
+        bmeta.textContent =
+          (d.last_brief_at ? '上次生成: ' + d.last_brief_at : '') +
+          (d.last_brief_count !== undefined && d.last_brief_count !== '' && d.last_brief_count !== null
+            ? ' · 共 ' + d.last_brief_count + ' 封'
+            : '');
+      } else {
+        bout.textContent = '（尚无简报，点击「一键生成简报」）';
+        bmeta.textContent = '';
+      }
+      document.getElementById('ai-key-hint').textContent = d.api_key_configured
+        ? '已配置 AI_API_KEY（.env）'
+        : '未检测到 AI_API_KEY：请在 .env 添加 AI_API_KEY=你的密钥 后重启服务';
+    }
+    document.getElementById('btn-ai-save').addEventListener('click', async () => {
+      const out = await fetchJson('/api/ai/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_prompt: document.getElementById('ai-prompt').value,
+          brief_system_prompt: document.getElementById('brief-prompt').value,
+          chat_system_prompt: document.getElementById('chat-system-prompt').value,
+          chat_deep_prompt: document.getElementById('chat-deep-prompt').value,
+          model: document.getElementById('ai-model').value,
+          base_url: document.getElementById('ai-base-url').value,
+        }),
+      });
+      if (out.notJson) {
+        setStatus({ save_error: out.textPreview });
+        return;
+      }
+      setStatus({ saved: true, http: out.status, ...out.data });
+      await loadAiSettings();
+    });
+    document.getElementById('btn-ai-run').addEventListener('click', async () => {
+      const lim = Math.min(50, Math.max(1, parseInt(document.getElementById('ai-run-limit').value, 10) || 10));
+      const out = await fetchJson('/api/ai/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: lim }),
+      });
+      if (out.notJson) {
+        setStatus(out);
+        return;
+      }
+      setStatus({ ai_batch: out.data });
+      await loadList();
+    });
+    document.getElementById('btn-brief-save').addEventListener('click', async () => {
+      const out = await fetchJson('/api/ai/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brief_system_prompt: document.getElementById('brief-prompt').value }),
+      });
+      if (out.notJson) {
+        setStatus({ brief_save_error: out.textPreview });
+        return;
+      }
+      setStatus({ brief_prompt_saved: true, http: out.status });
+      await loadAiSettings();
+    });
+    document.getElementById('btn-brief-run').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-brief-run');
+      btn.disabled = true;
+      document.getElementById('brief-output').textContent = '生成中，请稍候…';
+      try {
+        const lim = Math.min(30, Math.max(1, parseInt(document.getElementById('brief-limit').value, 10) || 10));
+        const maxB = Math.min(16000, Math.max(500, parseInt(document.getElementById('brief-max-body').value, 10) || 3500));
+        const out = await fetchJson('/api/ai/brief', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: lim, max_body_each: maxB }),
+        });
+        if (out.notJson) {
+          document.getElementById('brief-output').textContent = '请求异常';
+          setStatus(out);
+          return;
+        }
+        if (!out.ok && out.data) {
+          document.getElementById('brief-output').textContent = out.data.error || JSON.stringify(out.data, null, 2);
+          setStatus({ brief_failed: true, detail: out.data });
+          return;
+        }
+        if (out.data && out.data.brief) {
+          document.getElementById('brief-output').textContent = out.data.brief;
+          document.getElementById('brief-meta').textContent =
+            '本次: ' + (out.data.last_brief_at || '') + ' · 合并 ' + (out.data.used_count || 0) + ' 封';
+          setStatus({ brief_ok: true, used_count: out.data.used_count });
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    function renderChatLog() {
+      const log = document.getElementById('chat-log');
+      log.innerHTML = '';
+      const esc = (s) => {
+        const m = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+        return String(s).replace(/[&<>"']/g, c => m[c] || c);
+      };
+      for (const m of chatMessages) {
+        const wrap = document.createElement('div');
+        wrap.className = 'chat-bubble ' + (m.role === 'user' ? 'chat-user' : 'chat-ai');
+        wrap.innerHTML =
+          '<div class="chat-role">' + (m.role === 'user' ? '你' : 'AI') + '</div>' +
+          '<div class="chat-text">' + esc(m.content) + '</div>';
+        log.appendChild(wrap);
+      }
+      log.scrollTop = log.scrollHeight;
+    }
+    document.getElementById('btn-chat-prompt-save').addEventListener('click', async () => {
+      const out = await fetchJson('/api/ai/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_system_prompt: document.getElementById('chat-system-prompt').value,
+          chat_deep_prompt: document.getElementById('chat-deep-prompt').value,
+        }),
+      });
+      if (out.notJson) {
+        setStatus({ chat_prompt_save_error: out.textPreview });
+        return;
+      }
+      setStatus({ chat_prompt_saved: true });
+      await loadAiSettings();
+    });
+    document.getElementById('btn-chat-clear').addEventListener('click', () => {
+      chatMessages = [];
+      renderChatLog();
+      setStatus({ chat_cleared: true });
+    });
+    async function sendChatMessage() {
+      if (chatSending) return;
+      const input = document.getElementById('chat-input');
+      const text = (input.value || '').trim();
+      if (!text) return;
+      input.value = '';
+      chatMessages.push({ role: 'user', content: text });
+      renderChatLog();
+      const sendBtn = document.getElementById('btn-chat-send');
+      chatSending = true;
+      sendBtn.disabled = true;
+      chatMessages.push({ role: 'assistant', content: '…' });
+      renderChatLog();
+      const pendingIdx = chatMessages.length - 1;
+      try {
+        const payload = chatMessages.slice(0, -1).filter(m => m.role === 'user' || m.role === 'assistant');
+        const out = await fetchJson('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: payload }),
+        });
+        if (out.notJson) {
+          chatMessages[pendingIdx] = { role: 'assistant', content: '（请求失败：非 JSON 响应）' };
+          renderChatLog();
+          setStatus(out);
+          return;
+        }
+        if (!out.ok || !out.data || !out.data.ok) {
+          const err = (out.data && out.data.error) ? out.data.error : JSON.stringify(out.data || {}, null, 2);
+          chatMessages[pendingIdx] = { role: 'assistant', content: err };
+        } else {
+          chatMessages[pendingIdx] = { role: 'assistant', content: out.data.reply || '（空回复）' };
+        }
+        renderChatLog();
+        setStatus({ chat_round_ok: true });
+      } catch (e) {
+        chatMessages[pendingIdx] = { role: 'assistant', content: String(e) };
+        renderChatLog();
+      } finally {
+        chatSending = false;
+        sendBtn.disabled = false;
+      }
+    }
+    document.getElementById('btn-chat-send').addEventListener('click', () => sendChatMessage());
+    document.getElementById('chat-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        sendChatMessage();
+      }
+    });
+    document.getElementById('modal-ai-summarize').addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (modalCurrentId == null) return;
+      modalAiBody.innerHTML = '<span class="ai-json-empty">请求中…</span>';
+      const out = await fetchJson('/api/ai/summarize/' + encodeURIComponent(modalCurrentId), { method: 'POST' });
+      if (out.notJson) {
+        modalAiBody.innerHTML = '<span class="ai-json-empty">请求失败</span>';
+        return;
+      }
+      if (out.data && out.data.ok && out.data.ai_summary) {
+        modalAiBody.innerHTML = formatAiJson(out.data.ai_summary);
+        setStatus({ ai_single: true, email_id: modalCurrentId });
+        await loadList();
+      } else {
+        const err = (out.data && out.data.error) ? out.data.error : JSON.stringify(out.data || {}, null, 2);
+        modalAiBody.innerHTML = '<pre class="ai-json-empty">' + escapeHtml(err) + '</pre>';
+        setStatus({ ai_summarize_failed: true, http: out.status, detail: out.data });
+      }
+    });
+    document.getElementById('modal-copy-ai').addEventListener('click', async () => {
+      if (modalCurrentId == null) return;
+      try {
+        const r = await fetch('/api/emails/' + encodeURIComponent(modalCurrentId) + '/ai-context');
+        const t = await r.text();
+        await navigator.clipboard.writeText(t);
+        setStatus({ copied: true, bytes: t.length });
+      } catch (e) {
+        setStatus({ copy_error: String(e) });
+      }
+    });
+    document.getElementById('modal-close').addEventListener('click', closeModal);
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) closeModal(); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && modal.classList.contains('open')) closeModal();
+    });
+    function escapeHtml(s) {
+      const m = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+      return String(s).replace(/[&<>"']/g, c => m[c] || c);
+    }
+
+    /** href 属性值：仅允许 http(s)/mailto，并做属性级转义（保留 URL 中 & 等） */
+    function sanitizeHref(href) {
+      const h = String(href).trim();
+      if (!(/^https?:\/\//i.test(h) || /^mailto:/i.test(h))) return '#';
+      return h.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    }
+    function renderCleanedBody(text) {
+      const t = String(text);
+      const re = /\[([^\]]*)\]\(([^)]*)\)/g;
+      const parts = [];
+      let last = 0;
+      let m;
+      while ((m = re.exec(t)) !== null) {
+        if (m.index > last) parts.push(escapeHtml(t.slice(last, m.index)));
+        const label = escapeHtml(m[1]);
+        const hrefAttr = sanitizeHref(m[2]);
+        if (hrefAttr === '#') {
+          parts.push(escapeHtml(m[0]));
+        } else {
+          parts.push('<a href="' + hrefAttr + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+        }
+        last = m.index + m[0].length;
+      }
+      parts.push(escapeHtml(t.slice(last)));
+      return parts.join('');
+    }
+    document.getElementById('btn-fetch').addEventListener('click', doFetch);
+    document.getElementById('btn-list').addEventListener('click', loadList);
+    loadAiSettings();
+    loadList();
+  </script>
+</body>
+</html>
