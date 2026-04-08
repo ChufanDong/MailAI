@@ -14,6 +14,7 @@ from openai import BadRequestError, OpenAI
 from app.config import Settings, settings
 from app.db import format_ai_context, get_email_by_id, kv_get, kv_set
 from app.fetch import load_imap_unseen_for_brief
+from app.imap_sync import apply_emails_read_state_bulk
 from app.tzutil import SYDNEY_TZ
 
 KV_KEY_PROMPT = "ai_system_prompt"
@@ -27,6 +28,11 @@ KV_KEY_BRIEF_COUNT = "ai_last_brief_count"
 
 KV_KEY_CHAT_SYSTEM = "ai_chat_system_prompt"
 KV_KEY_CHAT_DEEP = "ai_chat_deep_prompt"
+KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT = "ai_chat_default_brief_limit"
+KV_KEY_CHAT_DEFAULT_MAIL_FILTER = "ai_chat_default_mail_filter"
+
+DEFAULT_CHAT_BRIEF_TOOL_LIMIT = 10
+DEFAULT_CHAT_BRIEF_TOOL_MAIL_FILTER = "all"
 
 DEFAULT_SYSTEM_PROMPT = """你是一个专为极度忙碌的高管服务的中文 AI 邮件秘书。
 请提取核心业务指令及活动，并严格以 JSON 格式输出。
@@ -42,10 +48,11 @@ DEFAULT_SYSTEM_PROMPT = """你是一个专为极度忙碌的高管服务的中�
 }
 """
 
-DEFAULT_BRIEF_SYSTEM_PROMPT = """你是邮件简报助手。用户会提供最近若干封邮件的元数据与正文摘录（通常按入库时间从新到旧）。
+DEFAULT_BRIEF_SYSTEM_PROMPT = """你是邮件简报助手。用户会提供若干封邮件的元数据与正文摘录（通常按入库时间从新到旧）；每条可能含「本地状态: 已读/未读」。
 请输出一份简洁的中文简报，要求：
 - 使用 Markdown（## / ### 标题、有序或无序列表）
 - 归纳紧急事项、待办、截止日期与需回复的人
+- 若用户或任务明确要求只处理未读或只处理已读，只归纳符合该条件的条目（输入已按筛选给出时勿混入另一类）
 - 若某条提供了「单封 AI 摘要」JSON，可提炼其中要点，不必重复全文
 - 篇幅适中，方便高管快速扫读
 - 引用具体某封邮件时请附带锚点 [ID: 数字]，与输入里「数据库 id=」一致，便于用户在对话里追问时定位
@@ -56,9 +63,15 @@ DEFAULT_CHAT_SYSTEM_PROMPT = """你是 ReadMailForMe 里的通用对话助手。
 无论你如何设定人设，都必须遵守系统在【工具与意图】中的规则（该段由服务端附加，与当前启用的工具一致）。"""
 
 CHAT_TOOL_INSTRUCTIONS_BLOCK = """【工具与意图】（与服务端注册的 tools 名称、参数一致）
-- 用户要「生成/整理最近 N 封的简报」「合并近几封邮件」等：调用工具 **generate_email_brief**。从**本地数据库**按入库时间取最近 N 封（参数 limit，范围 1–30；用户没说 N 则用 10）。可选 max_body_each（500–16000，默认 3500）。简报 Markdown 会写入本地与网页「简报输出」。
-- 用户要「未读邮件简报」「当前信箱里未读的」等：调用 **generate_email_brief_imap_unread**。连接 IMAP 当前文件夹（.env 的 IMAP_FOLDER），拉取 **Seen=False** 的邮件，**不标记已读**，入库后生成同上简报。参数 max_emails 默认 30、最大 30（「全部未读」用 30）。需已配置 IMAP。
-- 用户追问某封邮件的具体细节而上下文只有摘要/简报：调用 **fetch_email_fulltext**，参数 email_id 为整数（见下方【邮件索引】的 [ID: n]）。
+- **generate_email_brief**（本地库合并简报）：参数 **limit**（1–30）、**mail_filter**（all / unread / read）。**何时取值**：
+  - 若上方「对话人设」段落与「当前用户消息及此前对话轮次」**均未**对简报范围提出「未读/已读」或「最近/近 N 封」等限定，则调用本工具时 **limit** 与 **mail_filter** **必须**采用紧随本说明之后的【简报工具 · Dashboard 默认】中的数值（该段由用户在 Dashboard 配置）。**服务端规则**：若你在工具调用里**省略** limit 或 mail_filter（或传 null），服务器会用该 Dashboard 默认补全，**不会**默认成「全部+10 封」。
+  - 若**任一处已明确**范围（例如用户说「最近5封」「只要未读」；或「对话人设」中写明长期规则如「简报只关心未读」），则**必须**按该明确要求设置 limit / mail_filter，**禁止**套用【Dashboard 默认】。
+  - **mail_filter** 含义：all=不限已读未读；unread=仅本地 imap_seen=0（与收件箱「未读」一致）；read=仅已读。筛选后再按入库时间取最近 limit 封（若实际不足 N 封则有多少算多少）。
+  - 若工具返回 **ok: false**（例如没有未读），必须阅读其中的 **error** 与 **assistant_hint**，向用户如实说明，**禁止**编造简报。
+  - 可选 max_body_each（500–16000，默认 3500）。简报会写入本地与网页「简报输出」。
+- 用户要「从 IMAP 信箱**实时**拉当前文件夹里服务器未读」：调用 **generate_email_brief_imap_unread**。参数 max_emails（1–30）。需已配置 IMAP。若只需与界面一致的**本地**未读，优先 **generate_email_brief** + mail_filter=unread（并遵守上条「何时用 Dashboard 默认」规则）。
+- 用户追问某封邮件细节：调用 **fetch_email_fulltext**，参数 email_id（见下方【邮件索引】的 [ID: n]）。**不会**因拉全文而自动改已读/未读。
+- **set_emails_read_state**：**仅当用户明确指令时**调用（例如「把 12 和 15 标已读」「刚才简报里的邮件都标成未读」）。参数 **ids**（整数数组，邮件主键）、**read**（true=已读，false=未读）。合并简报成功时，工具 JSON 会含 **email_ids** 列出本次纳入简报的邮件，便于用户指认「简报里那些」。拉全文、生成简报、Dashboard 单封/批量摘要**均不会**自动改已读/未读；须由用户开口并由你调用本工具执行。
 
 工具返回为 role=tool 的 JSON。若有 brief 字段，请用自然语言向用户总结要点，勿整段堆砌 JSON/XML。
 
@@ -105,10 +118,109 @@ def resolve_chat_deep_prompt(conn: Any) -> str:
     return v if v else DEFAULT_CHAT_DEEP_PROMPT
 
 
+def resolve_chat_brief_tool_defaults(conn: Any) -> tuple[int, str]:
+    """对话里 generate_email_brief 的 Dashboard 默认：limit 与 mail_filter。"""
+    raw_lim = (kv_get(conn, KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT) or "").strip()
+    try:
+        lim = int(raw_lim)
+    except ValueError:
+        lim = DEFAULT_CHAT_BRIEF_TOOL_LIMIT
+    lim = max(1, min(30, lim))
+    raw_mf = (kv_get(conn, KV_KEY_CHAT_DEFAULT_MAIL_FILTER) or "").strip().lower()
+    if raw_mf not in ("all", "unread", "read"):
+        raw_mf = DEFAULT_CHAT_BRIEF_TOOL_MAIL_FILTER
+    return lim, raw_mf
+
+
+def resolve_chat_tool_generate_brief_params(conn: Any, args: dict[str, Any]) -> tuple[int, int, str]:
+    """
+    解析对话工具 generate_email_brief 的参数。
+    对省略或 JSON null 的 limit / mail_filter 使用 Dashboard 默认，避免误用硬编码 all+10 导致
+    「用户要未读、模型却未传 mail_filter」时仍按「全部最近 N 封」取信。
+    """
+    def_lim, def_mf = resolve_chat_brief_tool_defaults(conn)
+    raw_lim = args.get("limit")
+    if raw_lim is None:
+        limit = def_lim
+    else:
+        try:
+            limit = int(raw_lim)
+        except (TypeError, ValueError):
+            limit = def_lim
+    limit = max(1, min(30, limit))
+
+    raw_mf = args.get("mail_filter")
+    if raw_mf is None:
+        mail_filter = def_mf
+    else:
+        s = str(raw_mf).strip().lower()
+        if not s:
+            mail_filter = def_mf
+        elif s in ("all", "unread", "read"):
+            mail_filter = s
+        else:
+            mail_filter = def_mf
+
+    raw_mbe = args.get("max_body_each")
+    if raw_mbe is None:
+        mbe = 3500
+    else:
+        try:
+            mbe = int(raw_mbe)
+        except (TypeError, ValueError):
+            mbe = 3500
+    mbe = max(500, min(16000, mbe))
+    return limit, mbe, mail_filter
+
+
+def resolve_chat_tool_imap_unread_params(conn: Any, args: dict[str, Any]) -> tuple[int, int]:
+    """省略的 max_emails 使用 Dashboard 的默认 limit（与本地简报默认封数一致）。"""
+    def_lim, _ = resolve_chat_brief_tool_defaults(conn)
+    raw_me = args.get("max_emails")
+    if raw_me is None:
+        max_em = def_lim
+    else:
+        try:
+            max_em = int(raw_me)
+        except (TypeError, ValueError):
+            max_em = def_lim
+    max_em = max(1, min(30, max_em))
+    raw_mbe = args.get("max_body_each")
+    if raw_mbe is None:
+        mbe = 3500
+    else:
+        try:
+            mbe = int(raw_mbe)
+        except (TypeError, ValueError):
+            mbe = 3500
+    mbe = max(500, min(16000, mbe))
+    return max_em, mbe
+
+
+def chat_brief_dashboard_defaults_block(conn: Any) -> str:
+    lim, mf = resolve_chat_brief_tool_defaults(conn)
+    mf_zh = {
+        "all": "不限已读/未读（在全部邮件中取最近 limit 封）",
+        "unread": "仅本地未读（imap_seen=0）",
+        "read": "仅已读",
+    }.get(mf, mf)
+    return (
+        "【简报工具 · Dashboard 默认】\n"
+        "下列数值**仅当**上文【工具与意图】中「何时取值」的第一种情况成立时使用"
+        "（即「对话人设」与「用户消息及对话上文」均未限定未读/已读或最近几封）。\n"
+        f"- mail_filter = **{mf}**（{mf_zh}）\n"
+        f"- limit = **{lim}**\n"
+        "调用 generate_email_brief 时请传入与上述一致的 mail_filter、limit（除非已按第二种情况改为用户指定值）。"
+    )
+
+
 def get_chat_settings(conn: Any) -> dict[str, Any]:
+    lim, mf = resolve_chat_brief_tool_defaults(conn)
     return {
         "chat_system_prompt": resolve_chat_system_prompt(conn),
         "chat_deep_prompt": resolve_chat_deep_prompt(conn),
+        "chat_default_brief_limit": lim,
+        "chat_default_mail_filter": mf,
     }
 
 
@@ -271,6 +383,11 @@ def _build_brief_user_blob(rows: list[dict[str, Any]], max_body_each: int) -> st
         frm = r.get("from_display") or r.get("from_addr") or ""
         to_ = r.get("to_addrs") or ""
         dt = r.get("date_iso") or r.get("fetched_at") or ""
+        imap_seen = r.get("imap_seen")
+        if imap_seen is None:
+            seen_line = "- 本地状态: （未知）\n"
+        else:
+            seen_line = "- 本地状态: " + ("已读" if int(imap_seen) else "未读") + "\n"
         body = (r.get("body_text") or "").strip()
         if len(body) > max_body_each:
             body = body[:max_body_each] + "\n…[正文已截断]"
@@ -282,7 +399,8 @@ def _build_brief_user_blob(rows: list[dict[str, Any]], max_body_each: int) -> st
             f"- 发件人: {frm}\n"
             f"- 收件人: {to_}\n"
             f"- 时间: {dt}\n"
-            f"{asum_line}\n"
+            f"{seen_line}"
+            f"{asum_line}"
             f"- 正文摘录:\n{body or '（无正文）'}"
         )
     return "\n\n---\n\n".join(parts)
@@ -295,6 +413,7 @@ def _run_brief_llm_and_save(
     *,
     max_body_each: int,
     mode: str = "recent_db",
+    mail_filter: str | None = None,
 ) -> dict[str, Any]:
     if not rows:
         return {"ok": False, "error": "没有可用于简报的邮件", "mode": mode}
@@ -327,15 +446,20 @@ def _run_brief_llm_and_save(
     kv_set(conn, KV_KEY_BRIEF_COUNT, str(len(rows)))
     conn.commit()
     custom_brief_sys = bool((kv_get(conn, KV_KEY_BRIEF_PROMPT) or "").strip())
-    return {
+    email_ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+    out: dict[str, Any] = {
         "ok": True,
         "brief": text,
         "used_count": len(rows),
+        "email_ids": email_ids,
         "last_brief_at": now,
         "mode": mode,
         # 与面板「简报 System Prompt」一致：有保存则用 KV，否则用内置 DEFAULT_BRIEF_SYSTEM_PROMPT
         "brief_system_prompt_source": "dashboard_kv" if custom_brief_sys else "default_builtin",
     }
+    if mail_filter is not None:
+        out["mail_filter"] = mail_filter
+    return out
 
 
 def run_email_brief(
@@ -344,14 +468,29 @@ def run_email_brief(
     *,
     limit: int = 10,
     max_body_each: int = 3500,
+    mail_filter: str = "all",
 ) -> dict[str, Any]:
+    """
+    本地库合并简报。mail_filter: all=最近入库 N 封；unread=仅未读后取 N 封；read=仅已读后取 N 封。
+    顺序均为 fetched_at DESC。
+    """
     cfg = cfg or settings
     lim = max(1, min(30, int(limit)))
+    mf = (mail_filter or "all").strip().lower()
+    if mf not in ("all", "unread", "read"):
+        mf = "all"
+    if mf == "unread":
+        where = "WHERE COALESCE(imap_seen, 0) = 0"
+    elif mf == "read":
+        where = "WHERE COALESCE(imap_seen, 0) != 0"
+    else:
+        where = ""
     cur = conn.execute(
-        """
+        f"""
         SELECT id, subject, from_addr, from_display, to_addrs, date_iso, fetched_at,
-               body_text, ai_summary
+               body_text, ai_summary, imap_seen
         FROM emails
+        {where}
         ORDER BY fetched_at DESC
         LIMIT ?
         """,
@@ -359,13 +498,32 @@ def run_email_brief(
     )
     rows = [dict(r) for r in cur.fetchall()]
     if not rows:
-        return {"ok": False, "error": "数据库中暂无邮件", "mode": "recent_db"}
+        if mf == "unread":
+            err = "本地库中没有未读邮件（无 imap_seen=0 的记录）。"
+            ah = (
+                "请明确告知用户：当前本地库没有未读邮件，无法生成未读简报；不要编造邮件或简报。"
+                "可提示用户先「抓取未读」、或确认邮件是否已全部标为已读。"
+            )
+        elif mf == "read":
+            err = "本地库中没有已读邮件（无 imap_seen≠0 的记录）。"
+            ah = "请明确告知用户：当前没有已读邮件可供该筛选条件下的简报，不要编造内容。"
+        else:
+            err = "数据库中暂无邮件。"
+            ah = "请明确告知用户：本地库尚无邮件，可先配置 IMAP 并抓取；不要编造简报。"
+        return {
+            "ok": False,
+            "error": err,
+            "mode": "recent_db",
+            "mail_filter": mf,
+            "assistant_hint": ah,
+        }
     return _run_brief_llm_and_save(
         conn,
         cfg,
         rows,
         max_body_each=max_body_each,
         mode="recent_db",
+        mail_filter=mf,
     )
 
 
@@ -384,13 +542,22 @@ def run_email_brief_from_imap_unread(
             "error": meta.get("error", "IMAP 未读拉取失败"),
             "detail": meta.get("detail"),
             "mode": "imap_unread",
+            "assistant_hint": (
+                "请如实说明无法从邮箱拉取未读（未配置 IMAP、网络或登录失败等），不要编造简报。"
+                "可建议用户检查 .env 中的 IMAP 配置。"
+            ),
         }
     rows = meta.get("rows") or []
     if not rows:
         return {
             "ok": False,
-            "error": meta.get("message") or "没有可用的未读邮件",
+            "error": meta.get("message") or "当前 IMAP 文件夹中没有未读邮件",
             "mode": "imap_unread",
+            "unread_count": 0,
+            "assistant_hint": (
+                "请明确告知用户：当前邮箱（配置的 IMAP 文件夹）里没有未读邮件，或未能成功入库；"
+                "不要编造邮件或简报。可说明这与「本地库未读」可能不一致，若需可改用本地未读简报。"
+            ),
         }
     return _run_brief_llm_and_save(
         conn,
@@ -404,6 +571,7 @@ def run_email_brief_from_imap_unread(
 CHAT_TOOL_FETCH_EMAIL = "fetch_email_fulltext"
 CHAT_TOOL_GENERATE_BRIEF = "generate_email_brief"
 CHAT_TOOL_BRIEF_IMAP_UNREAD = "generate_email_brief_imap_unread"
+CHAT_TOOL_SET_EMAILS_READ_STATE = "set_emails_read_state"
 
 CHAT_TOOLS: list[dict[str, Any]] = [
     {
@@ -432,15 +600,25 @@ CHAT_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": CHAT_TOOL_GENERATE_BRIEF,
             "description": (
-                "根据本地数据库中**最近入库**的邮件生成合并 Markdown 简报（与网页「一键简报」相同），并写入本地与面板。"
-                "用户说「最近/近 x 封简报」时调用；limit 为 1–30，未给出时用 10。"
+                "根据本地数据库生成合并 Markdown 简报，按入库时间从新到旧取信，并写入本地与面板。"
+                "若用户与对话人设已指定「近 N 封」或「未读/已读」，须在参数中写明；"
+                "若省略 limit/mail_filter，服务端会用 Dashboard 默认补全（不是固定「全部+10」）。"
+                "若返回 ok:false，阅读 assistant_hint，如实告知用户，勿编造简报。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "limit": {
                         "type": "integer",
-                        "description": "纳入简报的最近邮件封数 1–30；从用户话解析（如「近 15 封」→15）。",
+                        "description": "mail_filter 筛完后取最近多少封 1–30。用户说「近 15 封」→15；未指定时见【简报工具 · Dashboard 默认】的 limit。",
+                    },
+                    "mail_filter": {
+                        "type": "string",
+                        "enum": ["all", "unread", "read"],
+                        "description": (
+                            "all / unread / read。用户或对话人设已要求只看未读或已读时与之对齐；"
+                            "均未提及时采用【简报工具 · Dashboard 默认】的 mail_filter。"
+                        ),
                     },
                     "max_body_each": {
                         "type": "integer",
@@ -456,16 +634,16 @@ CHAT_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": CHAT_TOOL_BRIEF_IMAP_UNREAD,
             "description": (
-                "针对 IMAP **当前文件夹中未读**邮件：拉取入库（mark_seen=False 不标记已读）后生成合并简报。"
-                "用户说「未读邮件简报」「最近几封未读」等时调用；需配置 .env 的 IMAP。"
-                "max_emails 为最多处理几封（1–30），「全部未读」用 30。"
+                "针对 IMAP **当前文件夹中服务器未读**邮件：拉取入库（mark_seen=False 不标记已读）后生成合并简报。"
+                "需配置 .env 的 IMAP。若用户要的是**本地库**未读，优先用 generate_email_brief + mail_filter=unread。"
+                "若工具返回 ok:false，根据 error 与 assistant_hint 如实回复，不要编造简报。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "max_emails": {
                         "type": "integer",
-                        "description": "最多纳入的未读封数 1–30，默认 30。",
+                        "description": "最多从服务器拉取几封未读 1–30；省略时由服务端使用与【简报工具 · Dashboard 默认】相同的 limit。",
                     },
                     "max_body_each": {
                         "type": "integer",
@@ -476,14 +654,80 @@ CHAT_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": CHAT_TOOL_SET_EMAILS_READ_STATE,
+            "description": (
+                "将指定邮件标为已读或未读（更新本地 imap_seen，并尽量同步邮箱已读状态）。"
+                "**仅当用户在对话中明确要求时调用**（例如指定 [ID: n]、或「把刚才简报里的邮件标已读」）；"
+                "不要仅因看过全文或生成过简报就自动调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "邮件主键 id 列表，最多 200 条。",
+                    },
+                    "read": {
+                        "type": "boolean",
+                        "description": "true=标为已读，false=标为未读。",
+                    },
+                },
+                "required": ["ids", "read"],
+            },
+        },
+    },
 ]
+
+
+def _tool_set_emails_read_state(conn: Any, args: dict[str, Any]) -> str:
+    ids_raw = args.get("ids")
+    if not isinstance(ids_raw, list) or len(ids_raw) == 0:
+        return json.dumps({"ok": False, "error": "ids 须为非空整数数组"}, ensure_ascii=False)
+    parsed: list[int] = []
+    for x in ids_raw[:200]:
+        try:
+            parsed.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    if not parsed:
+        return json.dumps({"ok": False, "error": "ids 中无有效整数"}, ensure_ascii=False)
+    ids_u = list(dict.fromkeys(parsed))
+    rarg = args.get("read")
+    if rarg is None:
+        return json.dumps(
+            {"ok": False, "error": "缺少 read：true 为已读，false 为未读"},
+            ensure_ascii=False,
+        )
+    if isinstance(rarg, bool):
+        read = rarg
+    elif isinstance(rarg, str):
+        s = rarg.strip().lower()
+        read = s in ("1", "true", "yes", "已读")
+    else:
+        read = bool(rarg)
+    out = apply_emails_read_state_bulk(conn, ids_u, read)
+    return json.dumps(
+        {
+            "ok": out.get("ok", True),
+            "read": read,
+            "updated": out.get("updated", 0),
+            "errors": out.get("errors", []),
+            "imap": out.get("imap"),
+            "hint": "仅在用户明确要求时调用本工具；本地与邮箱状态已按 read 参数更新（未配置 IMAP 时可能仅本地）。",
+        },
+        ensure_ascii=False,
+    )
 
 
 def _build_email_anchor_block(conn: Any, *, limit: int = 60) -> str:
     lim = max(1, min(120, int(limit)))
     cur = conn.execute(
         """
-        SELECT id, subject, from_display, from_addr, date_iso, fetched_at
+        SELECT id, subject, from_display, from_addr, date_iso, fetched_at, imap_seen
         FROM emails
         ORDER BY fetched_at DESC
         LIMIT ?
@@ -491,16 +735,18 @@ def _build_email_anchor_block(conn: Any, *, limit: int = 60) -> str:
         (lim,),
     )
     lines: list[str] = [
-        "【邮件索引｜以下为本地库中最近入库的邮件，引用时请使用方括号内的整数 id 作为 fetch_email_fulltext 的参数】"
+        "【邮件索引｜以下为本地库中最近入库的邮件（含本地已读/未读），引用时请使用方括号内的整数 id 作为 fetch_email_fulltext 的参数】"
     ]
     for row in cur.fetchall():
         sid = row["id"]
         subj = (row["subject"] or "").strip() or "（无主题）"
         who = (row["from_display"] or row["from_addr"] or "").strip() or "—"
         when = (row["date_iso"] or row["fetched_at"] or "").strip() or "—"
+        imap_seen = row["imap_seen"]
+        tag = "未读" if (imap_seen is None or int(imap_seen) == 0) else "已读"
         if len(subj) > 100:
             subj = subj[:100] + "…"
-        lines.append(f"[ID: {sid}] {subj}  ·  {who}  ·  {when}")
+        lines.append(f"[ID: {sid}] [{tag}] {subj}  ·  {who}  ·  {when}")
     if len(lines) == 1:
         lines.append("（当前库中暂无邮件）")
     return "\n".join(lines)
@@ -530,30 +776,37 @@ def _tool_fetch_email_fulltext(conn: Any, email_id: int) -> str:
 
 def _brief_result_to_tool_json(result: dict[str, Any]) -> str:
     if not result.get("ok"):
-        return json.dumps(result, ensure_ascii=False)
+        out = dict(result)
+        if not out.get("assistant_hint"):
+            out["assistant_hint"] = (
+                "简报未生成。请根据 error 向用户如实说明原因，不要编造邮件内容或简报正文。"
+            )
+        return json.dumps(out, ensure_ascii=False)
     brief_full = result.get("brief") or ""
     cap = 28000
     truncated = len(brief_full) > cap
     brief_out = brief_full[:cap] + (
         "\n…[简报过长已截断；全文已写入网页「简报输出」与本地库]" if truncated else ""
     )
-    return json.dumps(
-        {
-            "ok": True,
-            "brief": brief_out,
-            "brief_truncated": truncated,
-            "used_count": result.get("used_count"),
-            "last_brief_at": result.get("last_brief_at"),
-            "mode": result.get("mode"),
-            "brief_system_prompt_source": result.get("brief_system_prompt_source"),
-            "hint": (
-                "合并简报的正文由**独立一次**模型请求生成，system 已使用面板「简报 System Prompt」"
-                "（存于数据库 app_kv.ai_brief_system_prompt；未保存则用内置默认）。"
-                "当前外层对话的 system 只影响你如何向用户转述本 JSON。"
-            ),
-        },
-        ensure_ascii=False,
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "brief": brief_out,
+        "brief_truncated": truncated,
+        "used_count": result.get("used_count"),
+        "last_brief_at": result.get("last_brief_at"),
+        "mode": result.get("mode"),
+        "brief_system_prompt_source": result.get("brief_system_prompt_source"),
+        "hint": (
+            "合并简报的正文由**独立一次**模型请求生成，system 已使用面板「简报 System Prompt」"
+            "（存于数据库 app_kv.ai_brief_system_prompt；未保存则用内置默认）。"
+            "当前外层对话的 system 只影响你如何向用户转述本 JSON。"
+        ),
+    }
+    if result.get("mail_filter") is not None:
+        payload["mail_filter"] = result.get("mail_filter")
+    if result.get("email_ids") is not None:
+        payload["email_ids"] = result.get("email_ids")
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _run_chat_tool(conn: Any, cfg: Settings, name: str, arguments_json: str) -> str:
@@ -570,31 +823,17 @@ def _run_chat_tool(conn: Any, cfg: Settings, name: str, arguments_json: str) -> 
         except (TypeError, ValueError):
             return json.dumps({"ok": False, "error": "email_id 须为整数"}, ensure_ascii=False)
     if name == CHAT_TOOL_GENERATE_BRIEF:
-        try:
-            limit = int(args.get("limit", 10))
-        except (TypeError, ValueError):
-            limit = 10
-        limit = max(1, min(30, limit))
-        try:
-            mbe = int(args.get("max_body_each", 3500))
-        except (TypeError, ValueError):
-            mbe = 3500
-        mbe = max(500, min(16000, mbe))
-        r = run_email_brief(conn, cfg, limit=limit, max_body_each=mbe)
+        limit, mbe, mail_filter = resolve_chat_tool_generate_brief_params(conn, args)
+        r = run_email_brief(
+            conn, cfg, limit=limit, max_body_each=mbe, mail_filter=mail_filter
+        )
         return _brief_result_to_tool_json(r)
     if name == CHAT_TOOL_BRIEF_IMAP_UNREAD:
-        try:
-            max_em = int(args.get("max_emails", 30))
-        except (TypeError, ValueError):
-            max_em = 30
-        max_em = max(1, min(30, max_em))
-        try:
-            mbe = int(args.get("max_body_each", 3500))
-        except (TypeError, ValueError):
-            mbe = 3500
-        mbe = max(500, min(16000, mbe))
+        max_em, mbe = resolve_chat_tool_imap_unread_params(conn, args)
         r = run_email_brief_from_imap_unread(conn, cfg, max_emails=max_em, max_body_each=mbe)
         return _brief_result_to_tool_json(r)
+    if name == CHAT_TOOL_SET_EMAILS_READ_STATE:
+        return _tool_set_emails_read_state(conn, args)
     return json.dumps({"ok": False, "error": f"未知工具: {name}"}, ensure_ascii=False)
 
 
@@ -691,9 +930,10 @@ def run_chat_completion(
 
     chat_sys = resolve_chat_system_prompt(conn)
     deep_sys = resolve_chat_deep_prompt(conn)
+    brief_defaults = chat_brief_dashboard_defaults_block(conn)
     anchor = _build_email_anchor_block(conn)
     full_system = augment_system_prompt_with_time(
-        f"{chat_sys.strip()}\n\n{CHAT_TOOL_INSTRUCTIONS_BLOCK}\n\n{anchor}"
+        f"{chat_sys.strip()}\n\n{CHAT_TOOL_INSTRUCTIONS_BLOCK}\n\n{brief_defaults}\n\n{anchor}"
     )
     api_msgs: list[dict[str, Any]] = [{"role": "system", "content": full_system}]
     for m in messages:

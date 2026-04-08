@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     imap_password: str = ""
     imap_folder: str = "INBOX"
     imap_mark_seen: bool = False
+    # 单封 AI 摘要成功后是否将邮件移入该文件夹（归档）。Gmail 常见为 [Gmail]/All Mail 或留空仅标已读不移动
+    imap_archive_folder: str = Field(default="", validation_alias=AliasChoices("IMAP_ARCHIVE_FOLDER"))
 
     database_url: str = "emails.db"
 
@@ -57,7 +59,7 @@ class Settings(BaseSettings):
             return v.strip()
         return v
 
-    @field_validator("imap_host", "imap_user", "imap_password", "imap_folder", mode="before")
+    @field_validator("imap_host", "imap_user", "imap_password", "imap_folder", "imap_archive_folder", mode="before")
     @classmethod
     def strip_spaces(cls, v: object) -> object:
         if isinstance(v, str):

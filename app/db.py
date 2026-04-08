@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator
 
+from app.tzutil import now_sydney_iso
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS emails (
@@ -14,7 +16,9 @@ CREATE TABLE IF NOT EXISTS emails (
     from_addr TEXT,
     date_iso TEXT,
     body_text TEXT,
-    fetched_at TEXT DEFAULT (datetime('now')),
+    imap_seen INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    fetched_at TEXT,
     UNIQUE(folder, uid)
 );
 CREATE INDEX IF NOT EXISTS idx_emails_fetched ON emails(fetched_at DESC);
@@ -38,6 +42,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         alters.append("ALTER TABLE emails ADD COLUMN cc_addrs TEXT")
     if "ai_summary" not in cols:
         alters.append("ALTER TABLE emails ADD COLUMN ai_summary TEXT")
+    if "imap_seen" not in cols:
+        alters.append("ALTER TABLE emails ADD COLUMN imap_seen INTEGER NOT NULL DEFAULT 0")
+    if "archived" not in cols:
+        alters.append("ALTER TABLE emails ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
     for sql in alters:
         conn.execute(sql)
 
@@ -86,16 +94,19 @@ def insert_email(
     cc_addrs: str | None,
     date_iso: str | None,
     body_text: str | None,
+    imap_seen: int = 0,
+    fetched_at: str | None = None,
 ) -> bool:
-    """Returns True if inserted, False if duplicate."""
+    """Returns True if inserted, False if duplicate。fetched_at 默认悉尼时刻 ISO。"""
+    fa = fetched_at if fetched_at is not None else now_sydney_iso()
     try:
         conn.execute(
             """
             INSERT INTO emails (
                 folder, uid, message_id, subject, from_addr, from_display,
-                to_addrs, cc_addrs, date_iso, body_text
+                to_addrs, cc_addrs, date_iso, body_text, imap_seen, fetched_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 folder,
@@ -108,6 +119,8 @@ def insert_email(
                 cc_addrs,
                 date_iso,
                 body_text,
+                int(bool(imap_seen)),
+                fa,
             ),
         )
         return True
@@ -115,28 +128,49 @@ def insert_email(
         return False
 
 
-def list_emails(conn: sqlite3.Connection, limit: int = 100) -> list[dict[str, Any]]:
+def list_emails(
+    conn: sqlite3.Connection, limit: int = 100, *, unread_only: bool = False
+) -> list[dict[str, Any]]:
+    lim = max(1, min(500, int(limit)))
+    where = "WHERE COALESCE(imap_seen, 0) = 0" if unread_only else ""
     cur = conn.execute(
-        """
+        f"""
         SELECT id, folder, uid, message_id, subject,
                from_addr, from_display, to_addrs, cc_addrs, date_iso,
                substr(body_text, 1, 500) AS body_preview,
                substr(ai_summary, 1, 160) AS ai_summary_preview,
-               fetched_at
+               fetched_at, imap_seen, archived
         FROM emails
+        {where}
         ORDER BY fetched_at DESC
         LIMIT ?
         """,
-        (limit,),
+        (lim,),
     )
     return [dict(row) for row in cur.fetchall()]
+
+
+def get_email_read_state_rows_by_ids(
+    conn: sqlite3.Connection, email_ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """按 id 批量取 folder、uid，用于已读/未读同步（含 IMAP）。"""
+    if not email_ids:
+        return {}
+    uniq = list(dict.fromkeys(email_ids))
+    placeholders = ",".join("?" * len(uniq))
+    cur = conn.execute(
+        f"SELECT id, folder, uid FROM emails WHERE id IN ({placeholders})",
+        uniq,
+    )
+    return {int(row["id"]): dict(row) for row in cur.fetchall()}
 
 
 def get_email_by_id(conn: sqlite3.Connection, email_id: int) -> dict[str, Any] | None:
     cur = conn.execute(
         """
         SELECT id, folder, uid, message_id, subject, from_addr, from_display,
-               to_addrs, cc_addrs, date_iso, body_text, ai_summary, fetched_at
+               to_addrs, cc_addrs, date_iso, body_text, ai_summary, fetched_at,
+               imap_seen, archived
         FROM emails
         WHERE id = ?
         """,
@@ -152,7 +186,8 @@ def get_email_by_folder_uid(
     cur = conn.execute(
         """
         SELECT id, folder, uid, message_id, subject, from_addr, from_display,
-               to_addrs, cc_addrs, date_iso, body_text, ai_summary, fetched_at
+               to_addrs, cc_addrs, date_iso, body_text, ai_summary, fetched_at,
+               imap_seen, archived
         FROM emails
         WHERE folder = ? AND uid = ?
         """,

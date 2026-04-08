@@ -14,6 +14,8 @@ from app.ai_worker import (
     KV_KEY_BASE,
     KV_KEY_BRIEF_PROMPT,
     KV_KEY_CHAT_DEEP,
+    KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT,
+    KV_KEY_CHAT_DEFAULT_MAIL_FILTER,
     KV_KEY_CHAT_SYSTEM,
     KV_KEY_MODEL,
     KV_KEY_PROMPT,
@@ -27,6 +29,7 @@ from app.ai_worker import (
 )
 from app.db import format_ai_context, get_conn, get_email_by_id, init_db, kv_set, list_emails
 from app.fetch import fetch_unread
+from app.imap_sync import apply_email_read_state, apply_emails_read_state_bulk
 
 BASE = Path(__file__).resolve().parent.parent
 
@@ -70,9 +73,37 @@ def api_fetch():
 
 
 @app.get("/api/emails")
-def api_emails(limit: int = 100):
+def api_emails(limit: int = 100, unread_only: bool = False):
     with get_conn(settings.db_path) as conn:
-        return {"items": list_emails(conn, limit=min(limit, 500))}
+        return {
+            "items": list_emails(conn, limit=min(limit, 500), unread_only=unread_only),
+        }
+
+
+class EmailReadStateBody(BaseModel):
+    read: bool
+
+
+class EmailReadStateBulkBody(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+    read: bool
+
+
+@app.put("/api/emails/{email_id}/read-state")
+def api_email_read_state_one(email_id: int, body: EmailReadStateBody):
+    """单封：本地 imap_seen + 尽量同步 IMAP \\Seen。"""
+    with get_conn(settings.db_path) as conn:
+        out = apply_email_read_state(conn, email_id, body.read)
+    if not out.get("ok"):
+        return JSONResponse(status_code=404, content=out)
+    return out
+
+
+@app.put("/api/emails/read-state")
+def api_emails_read_state_bulk(body: EmailReadStateBulkBody):
+    """批量标记已读/未读（本地批量更新 + IMAP 单次连接按文件夹合并 STORE）。"""
+    with get_conn(settings.db_path) as conn:
+        return apply_emails_read_state_bulk(conn, body.ids, body.read)
 
 
 @app.get("/api/emails/{email_id}")
@@ -89,6 +120,8 @@ class AISettingsBody(BaseModel):
     brief_system_prompt: str | None = None
     chat_system_prompt: str | None = None
     chat_deep_prompt: str | None = None
+    chat_default_brief_limit: int | None = Field(default=None, ge=1, le=30)
+    chat_default_mail_filter: Literal["all", "unread", "read"] | None = None
     model: str | None = None
     base_url: str | None = None
 
@@ -100,6 +133,7 @@ class AIRunBody(BaseModel):
 class AIBriefBody(BaseModel):
     limit: int = Field(default=10, ge=1, le=30)
     max_body_each: int = Field(default=3500, ge=500, le=16000)
+    mail_filter: Literal["all", "unread", "read"] = "unread"
 
 
 class ChatMessageIn(BaseModel):
@@ -142,6 +176,10 @@ def api_ai_settings_put(body: AISettingsBody):
             kv_set(conn, KV_KEY_CHAT_SYSTEM, body.chat_system_prompt)
         if body.chat_deep_prompt is not None:
             kv_set(conn, KV_KEY_CHAT_DEEP, body.chat_deep_prompt)
+        if body.chat_default_brief_limit is not None:
+            kv_set(conn, KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT, str(int(body.chat_default_brief_limit)))
+        if body.chat_default_mail_filter is not None:
+            kv_set(conn, KV_KEY_CHAT_DEFAULT_MAIL_FILTER, body.chat_default_mail_filter)
         conn.commit()
     with get_conn(settings.db_path) as conn:
         conf = resolve_ai_config(conn, settings)
@@ -181,6 +219,7 @@ def api_ai_brief(body: AIBriefBody = AIBriefBody()):
             settings,
             limit=body.limit,
             max_body_each=body.max_body_each,
+            mail_filter=body.mail_filter,
         )
     if not out.get("ok"):
         return JSONResponse(status_code=422, content=out)

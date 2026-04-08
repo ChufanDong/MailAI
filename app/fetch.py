@@ -129,6 +129,7 @@ def fetch_unread() -> dict[str, Any]:
                         cc_addrs=cc_addrs,
                         date_iso=date_iso,
                         body_text=body,
+                        imap_seen=1 if settings.imap_mark_seen else 0,
                     ):
                         fetched += 1
                     else:
@@ -173,6 +174,7 @@ def _ensure_msg_in_db(conn: sqlite3.Connection, msg) -> dict[str, Any] | None:
         cc_addrs=cc_addrs,
         date_iso=date_iso,
         body_text=body,
+        imap_seen=0,
     )
     conn.commit()
     row = get_email_by_folder_uid(conn, folder, uid_s)
