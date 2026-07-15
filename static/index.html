@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ReadMailForMe — Dashboard</title>
+  <title>ReadMailForMe — 邮件</title>
   <style>
     :root {
       --bg: #09090b;
@@ -28,12 +28,75 @@
       -webkit-font-smoothing: antialiased;
     }
     *, *::before, *::after { box-sizing: border-box; }
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(161, 161, 170, 0.45) rgba(255, 255, 255, 0.04);
+    }
+    *::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    *::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 999px;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: rgba(161, 161, 170, 0.38);
+      border-radius: 999px;
+      border: 2px solid rgba(255, 255, 255, 0.04);
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: rgba(161, 161, 170, 0.58);
+    }
     body { margin: 0; min-height: 100vh; }
     .app-shell {
       max-width: 1200px;
       margin: 0 auto;
       padding: 1.5rem 1.25rem 3rem;
     }
+    .top-nav {
+      position: sticky;
+      top: 0.6rem;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.8rem 1rem;
+      margin-bottom: 1rem;
+      border: 1px solid rgba(59, 130, 246, 0.22);
+      border-radius: 10px;
+      background: linear-gradient(180deg, rgba(59, 130, 246, 0.16), rgba(24, 24, 27, 0.94));
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(4px);
+    }
+    .top-nav .brand {
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .top-nav-links {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+    .top-nav-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.4rem 0.72rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      text-decoration: none;
+      color: #d4d4d8;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .top-nav-link:hover { color: var(--text); border-color: var(--border-strong); background: rgba(255,255,255,0.03); }
+    .top-nav-link.active { color: var(--text); border-color: rgba(59, 130, 246, 0.35); background: rgba(59, 130, 246, 0.12); }
     @media (min-width: 640px) {
       .app-shell { padding: 2rem 1.75rem 3.5rem; }
     }
@@ -112,21 +175,31 @@
       gap: 1.5rem;
       align-items: start;
     }
-    @media (min-width: 1080px) {
+    @media (min-width: 980px) {
       .layout-grid {
-        grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+        grid-template-columns: minmax(0, 1.25fr) minmax(340px, 0.75fr);
         gap: 1.75rem;
       }
-      .col-ai {
-        position: sticky;
-        top: 1.25rem;
-        max-height: calc(100vh - 2.5rem);
-        overflow-y: auto;
-        padding-right: 0.25rem;
-      }
-      .col-ai::-webkit-scrollbar { width: 6px; }
-      .col-ai::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
     }
+    .config-panel { margin-top: 1.5rem; }
+    .config-panel details summary {
+      cursor: pointer;
+      list-style: none;
+      color: var(--text-muted);
+      font-size: 0.8125rem;
+      margin-top: 0.55rem;
+    }
+    .config-panel details summary::-webkit-details-marker { display: none; }
+    .config-panel details summary::before {
+      content: "▶";
+      display: inline-block;
+      margin-right: 0.35rem;
+      transition: transform 0.15s ease;
+      color: var(--text-faint);
+    }
+    .config-panel details[open] summary::before { transform: rotate(90deg); }
+    .chat-panel .panel-body { padding-top: 0.8rem; }
+    .chat-panel .hint { margin-bottom: 0.45rem; }
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -209,7 +282,37 @@
       font-size: 0.8125rem;
       border: 1px solid var(--border);
     }
-    .email-list { display: flex; flex-direction: column; gap: 0.65rem; }
+    .mail-list-frame {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: rgba(255, 255, 255, 0.01);
+      max-height: min(65vh, 760px);
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 0.55rem;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(161, 161, 170, 0.45) rgba(255, 255, 255, 0.04);
+    }
+    .mail-list-frame::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    .mail-list-frame::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 999px;
+    }
+    .mail-list-frame::-webkit-scrollbar-thumb {
+      background: rgba(161, 161, 170, 0.38);
+      border-radius: 999px;
+      border: 2px solid rgba(255, 255, 255, 0.04);
+    }
+    .mail-list-frame::-webkit-scrollbar-thumb:hover {
+      background: rgba(161, 161, 170, 0.58);
+    }
+    .email-list { display: flex; flex-direction: column; gap: 0.65rem; min-height: 4.5rem; }
+    @media (max-width: 979px) {
+      .mail-list-frame { max-height: 56vh; }
+    }
     .card {
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
@@ -421,7 +524,7 @@
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      height: 300px;
+      height: min(72vh, 780px);
       overflow-y: auto;
       padding: 0.75rem;
       margin-top: 0.45rem;
@@ -442,6 +545,7 @@
     }
     .chat-text {
       display: inline-block;
+      min-width: 3ch;
       text-align: left;
       padding: 0.45rem 0.7rem;
       border-radius: 12px;
@@ -496,8 +600,16 @@
 </head>
 <body>
   <div class="app-shell">
+    <nav class="top-nav" aria-label="主导航">
+      <div class="brand">ReadMailForMe</div>
+      <div class="top-nav-links">
+        <a class="top-nav-link" href="/dashboard">总览</a>
+        <a class="top-nav-link" href="/calendar">日程表</a>
+        <a class="top-nav-link active" href="/mail">邮件</a>
+      </div>
+    </nav>
     <header class="app-hero">
-      <h1>ReadMailForMe</h1>
+      <h1>邮件</h1>
       <p class="tagline">列表与详情为入库时的<strong>清洗后正文</strong>：HTML 已去图与媒体，链接为 <code>[文字](URL)</code>；数据来自本地 <code>emails.db</code>。</p>
     </header>
 
@@ -507,7 +619,7 @@
         <button id="btn-list" type="button" class="btn-ghost">刷新列表</button>
       </div>
       <pre id="status">就绪</pre>
-      <p class="toolbar-hint">配置 <code>.env</code> 后使用「抓取未读」。单封 AI 摘要成功后会尝试在服务器标已读并可归档（<code>IMAP_ARCHIVE_FOLDER</code>）。界面时间为<strong>悉尼</strong>时区。API Key 仅写在 <code>AI_API_KEY</code>。</p>
+      <p class="toolbar-hint">配置 <code>.env</code> 后使用「抓取未读」。界面时间为<strong>悉尼</strong>时区。API Key 仅写在 <code>AI_API_KEY</code>。邮件已读/未读仅在你明确操作或在对话中明确要求时变更。</p>
     </div>
 
     <div class="layout-grid">
@@ -515,7 +627,7 @@
         <section class="panel" aria-labelledby="dash-title">
           <div class="panel-head">
             <span class="eyebrow">收件箱</span>
-            <h2 id="dash-title"><span>清洗后邮件</span> <span class="badge">Cleaned</span></h2>
+            <h2 id="dash-title"><span>清洗后邮件</span> <span class="badge">邮件</span></h2>
             <div class="inbox-tabs" role="tablist" aria-label="列表视图">
               <button type="button" class="inbox-tab" id="tab-all" role="tab" aria-selected="false">全部</button>
               <button type="button" class="inbox-tab active" id="tab-unread" role="tab" aria-selected="true">未读</button>
@@ -529,102 +641,36 @@
             </div>
           </div>
           <div class="panel-body">
-            <div id="list" class="email-list"></div>
+            <div class="mail-list-frame">
+              <div id="list" class="email-list"></div>
+            </div>
           </div>
         </section>
       </div>
 
-      <aside class="col-ai" aria-label="AI 与模型设置">
-        <div class="ai-stack">
-          <section class="panel" aria-labelledby="ai-title">
-            <div class="panel-head">
-              <span class="eyebrow">模型与摘要</span>
-              <h2 id="ai-title"><span>AI 秘书</span> <span class="badge">JSON</span></h2>
+      <aside class="col-chat" aria-label="AI 对话">
+        <section class="panel chat-panel" aria-labelledby="chat-title">
+          <div class="panel-head">
+            <span class="eyebrow">对话</span>
+            <h2 id="chat-title"><span>AI 助手</span> <span class="badge">对话</span></h2>
+          </div>
+          <div class="panel-body">
+            <p class="hint">直接提问邮件、待办、简报；支持用 <code>[ID: ...]</code> 深挖单封。</p>
+            <div class="row" style="margin-top:0.3rem">
+              <button type="button" id="btn-chat-clear" class="btn-ghost">清空记录</button>
             </div>
-            <div class="panel-body">
-              <p id="ai-key-hint" class="hint" style="margin-top:0"></p>
-              <p class="hint">保存单封摘要 System Prompt、模型与 Base URL（OpenAI 兼容）至本地数据库。</p>
-              <label class="field-label" for="ai-prompt">单封邮件摘要 · System Prompt</label>
-              <textarea id="ai-prompt" class="ai-textarea" placeholder="加载中…"></textarea>
-              <div class="field-row">
-                <div class="grow">
-                  <label class="field-label" for="ai-model">Model</label>
-                  <input type="text" id="ai-model" class="ai-input" autocomplete="off" />
-                </div>
-                <div class="grow-wide">
-                  <label class="field-label" for="ai-base-url">Base URL</label>
-                  <input type="text" id="ai-base-url" class="ai-input" placeholder="https://api.deepseek.com" autocomplete="off" />
-                </div>
-              </div>
-              <div class="row">
-                <button type="button" id="btn-ai-save">保存设置</button>
-                <button type="button" id="btn-ai-run" class="btn-ghost">批量摘要</button>
-                <label class="inline-field" for="ai-run-limit">最多 <input type="number" id="ai-run-limit" class="num-in" value="10" min="1" max="50" /> 封</label>
-              </div>
-
-              <div class="subpanel" aria-labelledby="brief-title">
-                <div class="subpanel-head">
-                  <h3 id="brief-title"><span>一键简报</span> <span class="badge">Batch</span></h3>
-                </div>
-                <p class="hint">独立 Prompt：合并多封，默认按「仅未读」筛选后取最近 N 封并输出 Markdown。</p>
-                <label class="field-label" for="brief-prompt">简报 System Prompt</label>
-                <textarea id="brief-prompt" class="ai-textarea" style="min-height:120px" placeholder="加载中…"></textarea>
-                <div class="row">
-                  <label class="inline-field" for="brief-mail-filter">范围
-                    <select id="brief-mail-filter" class="ai-input" style="min-width:9rem">
-                      <option value="unread" selected>仅未读</option>
-                      <option value="all">全部</option>
-                      <option value="read">仅已读</option>
-                    </select>
-                  </label>
-                  <label class="inline-field" for="brief-limit">最近 <input type="number" id="brief-limit" class="num-in" value="10" min="1" max="30" /> 封</label>
-                  <label class="inline-field" for="brief-max-body">每封最多 <input type="number" id="brief-max-body" class="num-in wide" value="3500" min="500" max="16000" /> 字</label>
-                  <button type="button" id="btn-brief-run">生成简报</button>
-                  <button type="button" id="btn-brief-save" class="btn-ghost">仅存 Prompt</button>
-                </div>
-                <label class="field-label">简报输出</label>
-                <pre id="brief-output" class="brief-output">（尚无简报，生成后会显示在此）</pre>
-                <p id="brief-meta" class="hint" style="margin-top:0.4rem;margin-bottom:0"></p>
-              </div>
-
-              <div class="subpanel" aria-labelledby="chat-title">
-                <div class="subpanel-head">
-                  <h3 id="chat-title"><span>AI 对话</span> <span class="badge">Chat</span></h3>
-                </div>
-                <p class="hint">多轮对话；上下文仅在本标签保留。可说「生成近 N 封简报」「未读邮件简报」等，由工具从本地库或 IMAP 未读执行；亦可按 <code>[ID: …]</code> 拉全文（Function Calling）。</p>
-                <label class="field-label" for="chat-system-prompt">对话 System Prompt（人设/语气；工具规则由服务端固定追加）</label>
-                <textarea id="chat-system-prompt" class="ai-textarea" style="min-height:88px" placeholder="加载中…"></textarea>
-                <p class="hint" style="margin-top:0.5rem">以下为对话内 <code>generate_email_brief</code> 的<strong>默认</strong> <code>mail_filter</code> / <code>limit</code>：仅当本 Prompt 与当前对话都<strong>未</strong>提到「未读/已读」或「最近/近几封」时由模型采用；任一处已指定范围则以对话为准。</p>
-                <div class="row" style="flex-wrap:wrap;align-items:center;gap:0.5rem 1rem;margin-top:0.35rem">
-                  <label class="inline-field" for="chat-default-mail-filter">默认范围
-                    <select id="chat-default-mail-filter" class="ai-input" style="min-width:10rem">
-                      <option value="all">全部（按入库时间）</option>
-                      <option value="unread">仅本地未读</option>
-                      <option value="read">仅已读</option>
-                    </select>
-                  </label>
-                  <label class="inline-field" for="chat-default-brief-limit">默认最多
-                    <input type="number" id="chat-default-brief-limit" class="num-in" min="1" max="30" value="10" /> 封
-                  </label>
-                </div>
-                <label class="field-label" for="chat-deep-prompt">深挖 System Prompt（调用 fetch_email_fulltext 拉全文后切换）</label>
-                <textarea id="chat-deep-prompt" class="ai-textarea" style="min-height:120px" placeholder="加载中…"></textarea>
-                <div class="row">
-                  <button type="button" id="btn-chat-prompt-save" class="btn-ghost">保存对话/深挖 Prompt</button>
-                  <button type="button" id="btn-chat-clear" class="btn-ghost">清空记录</button>
-                </div>
-                <label class="field-label">消息</label>
-                <div id="chat-log" class="chat-log" aria-live="polite"></div>
-                <div class="chat-input-row">
-                  <textarea id="chat-input" class="ai-textarea" style="min-height:52px" placeholder="输入… Enter 发送 · Shift+Enter 换行" rows="2"></textarea>
-                  <button type="button" id="btn-chat-send">发送</button>
-                </div>
-              </div>
+            <div id="chat-log" class="chat-log" aria-live="polite"></div>
+            <div class="chat-input-row">
+              <textarea id="chat-input" class="ai-textarea" style="min-height:52px" placeholder="输入问题… Enter 发送 · Shift+Enter 换行" rows="2"></textarea>
+              <button type="button" id="btn-chat-send">发送</button>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
       </aside>
     </div>
+
+    
+  </div>
   </div>
 
   <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -653,604 +699,6 @@
     </div>
   </div>
 
-  <script>
-    const statusEl = document.getElementById('status');
-    const listEl = document.getElementById('list');
-    /** @type {'all' | 'unread'} */
-    let inboxListMode = 'unread';
-    /** @type {Set<number>} */
-    const selectedEmailIds = new Set();
-
-    function getVisibleListEmailIds() {
-      const ids = [];
-      listEl.querySelectorAll('.email-select-cb').forEach((cb) => {
-        const id = Number(cb.dataset.emailId);
-        if (Number.isFinite(id)) ids.push(id);
-      });
-      return ids;
-    }
-
-    function selectAllVisible() {
-      const ids = getVisibleListEmailIds();
-      ids.forEach((id) => selectedEmailIds.add(id));
-      listEl.querySelectorAll('.email-select-cb').forEach((cb) => { cb.checked = true; });
-      syncMailSelectionUI();
-    }
-
-    function clearMailSelection() {
-      selectedEmailIds.clear();
-      listEl.querySelectorAll('.email-select-cb').forEach((cb) => { cb.checked = false; });
-      syncMailSelectionUI();
-    }
-
-    function syncMailSelectionUI() {
-      const n = selectedEmailIds.size;
-      const hint = document.getElementById('mail-select-hint');
-      const br = document.getElementById('btn-mark-read');
-      const bu = document.getElementById('btn-mark-unread');
-      const bsa = document.getElementById('btn-select-all');
-      const bsn = document.getElementById('btn-select-none');
-      const hasRows = listEl.querySelectorAll('.email-select-cb').length > 0;
-      if (hint) hint.textContent = n ? ('已选 ' + n + ' 封') : '';
-      if (br) br.disabled = n === 0;
-      if (bu) bu.disabled = n === 0;
-      if (bsa) bsa.disabled = !hasRows;
-      if (bsn) bsn.disabled = n === 0;
-    }
-
-    async function applyReadStateToIds(ids, read) {
-      if (!ids.length) return;
-      setStatus(read ? '标记已读…' : '标记未读…');
-      const out = await fetchJson('/api/emails/read-state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids, read }),
-      });
-      if (out.notJson) {
-        setStatus({ error: '接口返回非 JSON', preview: out.textPreview });
-        return;
-      }
-      setStatus(out.data || out);
-      selectedEmailIds.clear();
-      syncMailSelectionUI();
-      await loadList();
-    }
-
-    async function applyReadStateSingle(id, read) {
-      setStatus(read ? '标记已读…' : '标记未读…');
-      const out = await fetchJson('/api/emails/' + encodeURIComponent(id) + '/read-state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ read }),
-      });
-      if (out.notJson) {
-        setStatus({ error: '接口返回非 JSON', preview: out.textPreview });
-        return;
-      }
-      if (!out.ok) {
-        setStatus(out.data || out);
-        return;
-      }
-      setStatus(out.data || out);
-      await loadList();
-      if (modalCurrentId === id) {
-        await openDetail(id);
-      }
-    }
-
-    /** 将 ISO/日期字符串格式化为澳大利亚悉尼时区显示 */
-    function fmtSydney(isoOrStr) {
-      if (isoOrStr == null || isoOrStr === '') return '—';
-      const raw = String(isoOrStr).trim();
-      let ms = Date.parse(raw);
-      if (Number.isNaN(ms) && raw.length >= 10) {
-        ms = Date.parse(raw.replace(' ', 'T'));
-      }
-      if (Number.isNaN(ms)) return raw;
-      return new Date(ms).toLocaleString('zh-CN', {
-        timeZone: 'Australia/Sydney',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-    }
-    /** @type {{role: string, content: string}[]} */
-    let chatMessages = [];
-    let chatSending = false;
-    function setStatus(t) { statusEl.textContent = typeof t === 'string' ? t : JSON.stringify(t, null, 2); }
-
-    /** 避免服务端返回 HTML 错误页时 r.json() 抛 SyntaxError */
-    async function fetchJson(url, options) {
-      const r = await fetch(url, options);
-      const text = await r.text();
-      try {
-        const data = text ? JSON.parse(text) : null;
-        return { ok: r.ok, status: r.status, data };
-      } catch (e) {
-        return {
-          ok: false,
-          status: r.status,
-          notJson: true,
-          textPreview: text.slice(0, 500),
-        };
-      }
-    }
-
-    async function doFetch() {
-      const btn = document.getElementById('btn-fetch');
-      btn.disabled = true;
-      setStatus('抓取中…');
-      try {
-        const out = await fetchJson('/api/fetch', { method: 'POST' });
-        if (out.notJson) {
-          setStatus({ error: '接口返回非 JSON', http_status: out.status, preview: out.textPreview });
-          return;
-        }
-        setStatus({ http_status: out.status, ...out.data });
-        await loadList();
-      } catch (e) {
-        setStatus(String(e));
-      } finally {
-        btn.disabled = false;
-      }
-    }
-    async function loadList() {
-      listEl.innerHTML = '';
-      selectedEmailIds.clear();
-      syncMailSelectionUI();
-      const q = inboxListMode === 'unread' ? '&unread_only=true' : '';
-      const out = await fetchJson('/api/emails?limit=50' + q);
-      if (out.notJson) {
-        listEl.innerHTML = '<p class="hint">接口返回非 JSON（多为服务 500 或数据库文件损坏）。请<strong>重启</strong>本地服务；若仍失败，删除项目根目录的 <code>emails.db</code> 后重启（会自动重建空库）。</p><pre style="font-size:11px">' + escapeHtml(out.textPreview || '') + '</pre>';
-        setStatus(out);
-        syncMailSelectionUI();
-        return;
-      }
-      if (!out.ok && out.data && out.data.error) {
-        listEl.innerHTML = '<p class="hint">' + escapeHtml(out.data.detail || out.data.error) + '</p>';
-        setStatus(out.data);
-        syncMailSelectionUI();
-        return;
-      }
-      const j = out.data || {};
-      const items = j.items || [];
-      if (!items.length) {
-        listEl.innerHTML = '<p class="hint">' + (inboxListMode === 'unread' ? '暂无未读记录（或均已标已读/归档）。' : '暂无记录。请先配置 IMAP 并抓取。') + '</p>';
-        syncMailSelectionUI();
-        return;
-      }
-      for (const it of items) {
-        const d = document.createElement('div');
-        d.className = 'card';
-        d.dataset.id = String(it.id);
-        const fromLine = it.from_display || it.from_addr || '—';
-        const unread = it.imap_seen === 0 || it.imap_seen === false;
-        const unreadMark = unread
-          ? '<span class="badge badge-unread" title="本地未读标记">未读</span> '
-          : '';
-        const aiLine = it.ai_summary_preview
-          ? '<div class="ai-strip" title="AI 摘要预览">AI · ' + escapeHtml(it.ai_summary_preview) + '</div>'
-          : '';
-        d.innerHTML =
-          '<div class="card-mail-inner">' +
-            '<label class="card-cb" onclick="event.stopPropagation()">' +
-            '<input type="checkbox" class="email-select-cb" data-email-id="' + it.id + '" aria-label="选中邮件" />' +
-            '</label>' +
-            '<div class="card-mail-body" tabindex="0" role="button">' +
-          '<div class="sub">' + unreadMark + escapeHtml(it.subject || '(无主题)') + '</div>' +
-          '<div class="kv-list">' +
-            kv('发件时间', fmtSydney(it.date_iso || it.fetched_at)) +
-            kv('发件人', fromLine) +
-            kv('收件人', it.to_addrs || '—') +
-            kv('文件夹', (it.folder || '') + (it.uid ? ' · UID ' + it.uid : '')) +
-          '</div>' +
-          aiLine +
-          '<div class="preview">' +
-            '<div class="preview-label">清洗后预览</div>' +
-            '<div class="hint body-cleaned">' + renderCleanedBody(it.body_preview || '') + '</div>' +
-          '</div>' +
-            '</div></div>';
-        const cb = d.querySelector('.email-select-cb');
-        const bodyEl = d.querySelector('.card-mail-body');
-        if (cb) {
-          cb.addEventListener('change', (ev) => {
-            ev.stopPropagation();
-            const idNum = Number(it.id);
-            if (cb.checked) selectedEmailIds.add(idNum);
-            else selectedEmailIds.delete(idNum);
-            syncMailSelectionUI();
-          });
-          cb.addEventListener('click', (ev) => ev.stopPropagation());
-        }
-        if (bodyEl) {
-          bodyEl.addEventListener('click', () => openDetail(it.id));
-          bodyEl.addEventListener('keydown', (ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDetail(it.id); }
-          });
-        }
-        listEl.appendChild(d);
-      }
-      syncMailSelectionUI();
-    }
-    function kv(k, v) {
-      return '<div class="kv"><span class="k">' + escapeHtml(k) + '</span><span class="v">' + escapeHtml(v) + '</span></div>';
-    }
-    const modal = document.getElementById('modal');
-    const modalMetaBlock = document.getElementById('modal-meta-block');
-    const modalTitle = document.getElementById('modal-title');
-    const modalBody = document.getElementById('modal-body');
-    const modalAiBody = document.getElementById('modal-ai-body');
-    let modalCurrentId = null;
-    function closeModal() {
-      modal.classList.remove('open');
-      modalCurrentId = null;
-    }
-    async function openDetail(id) {
-      modalCurrentId = id;
-      modalBody.innerHTML = '';
-      modalBody.textContent = '加载中…';
-      modalAiBody.innerHTML = '<span class="ai-json-empty">加载中…</span>';
-      modalMetaBlock.innerHTML = '';
-      modal.classList.add('open');
-      modalTitle.textContent = '邮件详情';
-      try {
-        const out = await fetchJson('/api/emails/' + encodeURIComponent(id));
-        if (out.notJson) {
-          modalBody.textContent = '加载失败：服务器返回非 JSON（请检查服务与 emails.db）';
-          return;
-        }
-        if (!out.ok) {
-          modalBody.textContent = out.status === 404 ? '未找到该邮件' : ('加载失败: ' + out.status + (out.data && out.data.detail ? ' ' + out.data.detail : ''));
-          return;
-        }
-        const it = out.data;
-        const fromLine = it.from_display || it.from_addr || '—';
-        modalTitle.textContent = it.subject || '(无主题)';
-        modalMetaBlock.innerHTML =
-          kv('发件人', fromLine) +
-          kv('发件邮箱', it.from_addr || '—') +
-          kv('收件人', it.to_addrs || '—') +
-          kv('抄送', it.cc_addrs || '—') +
-          kv('发件时间', fmtSydney(it.date_iso || it.fetched_at)) +
-          kv('入库时间（悉尼）', fmtSydney(it.fetched_at)) +
-          kv('文件夹', it.folder || '—') +
-          kv('本地已读', (it.imap_seen === 1 || it.imap_seen === true) ? '是' : '否') +
-          kv('IMAP UID', it.uid || '—') +
-          kv('Message-ID', it.message_id || '—');
-        modalBody.innerHTML = renderCleanedBody(it.body_text || '(无正文)');
-        modalAiBody.innerHTML = it.ai_summary
-          ? formatAiJson(it.ai_summary)
-          : '<span class="ai-json-empty">暂无摘要，可点击下方「为此邮件生成摘要」</span>';
-      } catch (e) {
-        modalBody.textContent = String(e);
-      }
-    }
-    function formatAiJson(text) {
-      if (!text) return '<span class="ai-json-empty">暂无</span>';
-      try {
-        const j = JSON.parse(text);
-        return '<pre>' + escapeHtml(JSON.stringify(j, null, 2)) + '</pre>';
-      } catch {
-        return '<pre>' + escapeHtml(text) + '</pre>';
-      }
-    }
-    function chatBriefDefaultsPayload() {
-      const lim = Math.min(30, Math.max(1, parseInt(document.getElementById('chat-default-brief-limit').value, 10) || 10));
-      const mf = (document.getElementById('chat-default-mail-filter').value || 'all');
-      return { chat_default_brief_limit: lim, chat_default_mail_filter: mf };
-    }
-    async function loadAiSettings() {
-      const out = await fetchJson('/api/ai/settings');
-      if (out.notJson || !out.ok || !out.data) {
-        document.getElementById('ai-key-hint').textContent = '无法加载 AI 设置';
-        return;
-      }
-      const d = out.data;
-      document.getElementById('ai-prompt').value = d.system_prompt || '';
-      document.getElementById('ai-model').value = d.model || '';
-      document.getElementById('ai-base-url').value = d.base_url || '';
-      document.getElementById('brief-prompt').value = d.brief_system_prompt || '';
-      document.getElementById('chat-system-prompt').value = d.chat_system_prompt || '';
-      document.getElementById('chat-deep-prompt').value = d.chat_deep_prompt || '';
-      const cmf = document.getElementById('chat-default-mail-filter');
-      const cbl = document.getElementById('chat-default-brief-limit');
-      if (cmf && d.chat_default_mail_filter) cmf.value = d.chat_default_mail_filter;
-      if (cbl && d.chat_default_brief_limit != null && d.chat_default_brief_limit !== '') {
-        const n = parseInt(String(d.chat_default_brief_limit), 10);
-        if (!Number.isNaN(n)) cbl.value = String(Math.min(30, Math.max(1, n)));
-      }
-      const bout = document.getElementById('brief-output');
-      const bmeta = document.getElementById('brief-meta');
-      if (d.last_brief) {
-        bout.textContent = d.last_brief;
-        bmeta.textContent =
-          (d.last_brief_at ? '上次生成: ' + d.last_brief_at : '') +
-          (d.last_brief_count !== undefined && d.last_brief_count !== '' && d.last_brief_count !== null
-            ? ' · 共 ' + d.last_brief_count + ' 封'
-            : '');
-      } else {
-        bout.textContent = '（尚无简报，点击「一键生成简报」）';
-        bmeta.textContent = '';
-      }
-      document.getElementById('ai-key-hint').textContent = d.api_key_configured
-        ? '已配置 AI_API_KEY（.env）'
-        : '未检测到 AI_API_KEY：请在 .env 添加 AI_API_KEY=你的密钥 后重启服务';
-    }
-    document.getElementById('btn-ai-save').addEventListener('click', async () => {
-      const out = await fetchJson('/api/ai/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system_prompt: document.getElementById('ai-prompt').value,
-          brief_system_prompt: document.getElementById('brief-prompt').value,
-          chat_system_prompt: document.getElementById('chat-system-prompt').value,
-          chat_deep_prompt: document.getElementById('chat-deep-prompt').value,
-          ...chatBriefDefaultsPayload(),
-          model: document.getElementById('ai-model').value,
-          base_url: document.getElementById('ai-base-url').value,
-        }),
-      });
-      if (out.notJson) {
-        setStatus({ save_error: out.textPreview });
-        return;
-      }
-      setStatus({ saved: true, http: out.status, ...out.data });
-      await loadAiSettings();
-    });
-    document.getElementById('btn-ai-run').addEventListener('click', async () => {
-      const lim = Math.min(50, Math.max(1, parseInt(document.getElementById('ai-run-limit').value, 10) || 10));
-      const out = await fetchJson('/api/ai/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: lim }),
-      });
-      if (out.notJson) {
-        setStatus(out);
-        return;
-      }
-      setStatus({ ai_batch: out.data });
-      await loadList();
-    });
-    document.getElementById('btn-brief-save').addEventListener('click', async () => {
-      const out = await fetchJson('/api/ai/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brief_system_prompt: document.getElementById('brief-prompt').value }),
-      });
-      if (out.notJson) {
-        setStatus({ brief_save_error: out.textPreview });
-        return;
-      }
-      setStatus({ brief_prompt_saved: true, http: out.status });
-      await loadAiSettings();
-    });
-    document.getElementById('btn-brief-run').addEventListener('click', async () => {
-      const btn = document.getElementById('btn-brief-run');
-      btn.disabled = true;
-      document.getElementById('brief-output').textContent = '生成中，请稍候…';
-      try {
-        const lim = Math.min(30, Math.max(1, parseInt(document.getElementById('brief-limit').value, 10) || 10));
-        const maxB = Math.min(16000, Math.max(500, parseInt(document.getElementById('brief-max-body').value, 10) || 3500));
-        const briefFilter = document.getElementById('brief-mail-filter').value || 'unread';
-        const out = await fetchJson('/api/ai/brief', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ limit: lim, max_body_each: maxB, mail_filter: briefFilter }),
-        });
-        if (out.notJson) {
-          document.getElementById('brief-output').textContent = '请求异常';
-          setStatus(out);
-          return;
-        }
-        if (!out.ok && out.data) {
-          document.getElementById('brief-output').textContent = out.data.error || JSON.stringify(out.data, null, 2);
-          setStatus({ brief_failed: true, detail: out.data });
-          return;
-        }
-        if (out.data && out.data.brief) {
-          document.getElementById('brief-output').textContent = out.data.brief;
-          document.getElementById('brief-meta').textContent =
-            '本次: ' + (out.data.last_brief_at || '') + ' · 合并 ' + (out.data.used_count || 0) + ' 封';
-          setStatus({ brief_ok: true, used_count: out.data.used_count });
-        }
-      } finally {
-        btn.disabled = false;
-      }
-    });
-    function renderChatLog() {
-      const log = document.getElementById('chat-log');
-      log.innerHTML = '';
-      const esc = (s) => {
-        const m = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-        return String(s).replace(/[&<>"']/g, c => m[c] || c);
-      };
-      for (const m of chatMessages) {
-        const wrap = document.createElement('div');
-        wrap.className = 'chat-bubble ' + (m.role === 'user' ? 'chat-user' : 'chat-ai');
-        wrap.innerHTML =
-          '<div class="chat-role">' + (m.role === 'user' ? '你' : 'AI') + '</div>' +
-          '<div class="chat-text">' + esc(m.content) + '</div>';
-        log.appendChild(wrap);
-      }
-      log.scrollTop = log.scrollHeight;
-    }
-    document.getElementById('btn-chat-prompt-save').addEventListener('click', async () => {
-      const out = await fetchJson('/api/ai/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_system_prompt: document.getElementById('chat-system-prompt').value,
-          chat_deep_prompt: document.getElementById('chat-deep-prompt').value,
-          ...chatBriefDefaultsPayload(),
-        }),
-      });
-      if (out.notJson) {
-        setStatus({ chat_prompt_save_error: out.textPreview });
-        return;
-      }
-      setStatus({ chat_prompt_saved: true });
-      await loadAiSettings();
-    });
-    document.getElementById('btn-chat-clear').addEventListener('click', () => {
-      chatMessages = [];
-      renderChatLog();
-      setStatus({ chat_cleared: true });
-    });
-    async function sendChatMessage() {
-      if (chatSending) return;
-      const input = document.getElementById('chat-input');
-      const text = (input.value || '').trim();
-      if (!text) return;
-      input.value = '';
-      chatMessages.push({ role: 'user', content: text });
-      renderChatLog();
-      const sendBtn = document.getElementById('btn-chat-send');
-      chatSending = true;
-      sendBtn.disabled = true;
-      chatMessages.push({ role: 'assistant', content: '…' });
-      renderChatLog();
-      const pendingIdx = chatMessages.length - 1;
-      try {
-        const payload = chatMessages.slice(0, -1).filter(m => m.role === 'user' || m.role === 'assistant');
-        const out = await fetchJson('/api/ai/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: payload }),
-        });
-        if (out.notJson) {
-          chatMessages[pendingIdx] = { role: 'assistant', content: '（请求失败：非 JSON 响应）' };
-          renderChatLog();
-          setStatus(out);
-          return;
-        }
-        if (!out.ok || !out.data || !out.data.ok) {
-          const err = (out.data && out.data.error) ? out.data.error : JSON.stringify(out.data || {}, null, 2);
-          chatMessages[pendingIdx] = { role: 'assistant', content: err };
-        } else {
-          chatMessages[pendingIdx] = { role: 'assistant', content: out.data.reply || '（空回复）' };
-        }
-        renderChatLog();
-        setStatus({ chat_round_ok: true });
-      } catch (e) {
-        chatMessages[pendingIdx] = { role: 'assistant', content: String(e) };
-        renderChatLog();
-      } finally {
-        chatSending = false;
-        sendBtn.disabled = false;
-      }
-    }
-    document.getElementById('btn-chat-send').addEventListener('click', () => sendChatMessage());
-    document.getElementById('chat-input').addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && !ev.shiftKey) {
-        ev.preventDefault();
-        sendChatMessage();
-      }
-    });
-    document.getElementById('modal-ai-summarize').addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      if (modalCurrentId == null) return;
-      modalAiBody.innerHTML = '<span class="ai-json-empty">请求中…</span>';
-      const out = await fetchJson('/api/ai/summarize/' + encodeURIComponent(modalCurrentId), { method: 'POST' });
-      if (out.notJson) {
-        modalAiBody.innerHTML = '<span class="ai-json-empty">请求失败</span>';
-        return;
-      }
-      if (out.data && out.data.ok && out.data.ai_summary) {
-        modalAiBody.innerHTML = formatAiJson(out.data.ai_summary);
-        setStatus({ ai_single: true, email_id: modalCurrentId });
-        await loadList();
-      } else {
-        const err = (out.data && out.data.error) ? out.data.error : JSON.stringify(out.data || {}, null, 2);
-        modalAiBody.innerHTML = '<pre class="ai-json-empty">' + escapeHtml(err) + '</pre>';
-        setStatus({ ai_summarize_failed: true, http: out.status, detail: out.data });
-      }
-    });
-    document.getElementById('modal-copy-ai').addEventListener('click', async () => {
-      if (modalCurrentId == null) return;
-      try {
-        const r = await fetch('/api/emails/' + encodeURIComponent(modalCurrentId) + '/ai-context');
-        const t = await r.text();
-        await navigator.clipboard.writeText(t);
-        setStatus({ copied: true, bytes: t.length });
-      } catch (e) {
-        setStatus({ copy_error: String(e) });
-      }
-    });
-    document.getElementById('modal-close').addEventListener('click', closeModal);
-    modal.addEventListener('click', (ev) => { if (ev.target === modal) closeModal(); });
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && modal.classList.contains('open')) closeModal();
-    });
-    function escapeHtml(s) {
-      const m = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-      return String(s).replace(/[&<>"']/g, c => m[c] || c);
-    }
-
-    /** href 属性值：仅允许 http(s)/mailto，并做属性级转义（保留 URL 中 & 等） */
-    function sanitizeHref(href) {
-      const h = String(href).trim();
-      if (!(/^https?:\/\//i.test(h) || /^mailto:/i.test(h))) return '#';
-      return h.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-    }
-    function renderCleanedBody(text) {
-      const t = String(text);
-      const re = /\[([^\]]*)\]\(([^)]*)\)/g;
-      const parts = [];
-      let last = 0;
-      let m;
-      while ((m = re.exec(t)) !== null) {
-        if (m.index > last) parts.push(escapeHtml(t.slice(last, m.index)));
-        const label = escapeHtml(m[1]);
-        const hrefAttr = sanitizeHref(m[2]);
-        if (hrefAttr === '#') {
-          parts.push(escapeHtml(m[0]));
-        } else {
-          parts.push('<a href="' + hrefAttr + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
-        }
-        last = m.index + m[0].length;
-      }
-      parts.push(escapeHtml(t.slice(last)));
-      return parts.join('');
-    }
-    document.getElementById('btn-fetch').addEventListener('click', doFetch);
-    document.getElementById('btn-list').addEventListener('click', loadList);
-    document.getElementById('tab-all').addEventListener('click', () => {
-      inboxListMode = 'all';
-      document.getElementById('tab-all').classList.add('active');
-      document.getElementById('tab-unread').classList.remove('active');
-      document.getElementById('tab-all').setAttribute('aria-selected', 'true');
-      document.getElementById('tab-unread').setAttribute('aria-selected', 'false');
-      loadList();
-    });
-    document.getElementById('tab-unread').addEventListener('click', () => {
-      inboxListMode = 'unread';
-      document.getElementById('tab-unread').classList.add('active');
-      document.getElementById('tab-all').classList.remove('active');
-      document.getElementById('tab-unread').setAttribute('aria-selected', 'true');
-      document.getElementById('tab-all').setAttribute('aria-selected', 'false');
-      loadList();
-    });
-    document.getElementById('btn-select-all').addEventListener('click', selectAllVisible);
-    document.getElementById('btn-select-none').addEventListener('click', clearMailSelection);
-    document.getElementById('btn-mark-read').addEventListener('click', () => {
-      applyReadStateToIds([...selectedEmailIds], true);
-    });
-    document.getElementById('btn-mark-unread').addEventListener('click', () => {
-      applyReadStateToIds([...selectedEmailIds], false);
-    });
-    document.getElementById('modal-mark-read').addEventListener('click', async () => {
-      if (modalCurrentId == null) return;
-      await applyReadStateSingle(modalCurrentId, true);
-    });
-    document.getElementById('modal-mark-unread').addEventListener('click', async () => {
-      if (modalCurrentId == null) return;
-      await applyReadStateSingle(modalCurrentId, false);
-    });
-    loadAiSettings();
-    loadList();
-  </script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

@@ -1,5 +1,8 @@
 import socket
 import sqlite3
+import json
+import os
+import time
 from datetime import timezone
 from typing import Any
 
@@ -11,6 +14,23 @@ from imap_tools.errors import MailboxLoginError
 from app.config import settings
 from app.db import get_conn, get_email_by_folder_uid, insert_email
 from app.html_clean import extract_body
+
+
+def _debug_log(hypothesis_id: str, location: str, message: str, data: dict[str, Any], *, run_id: str = "pre-fix") -> None:
+    try:
+        payload = {
+            "sessionId": "bfd048",
+            "runId": run_id,
+            "hypothesisId": hypothesis_id,
+            "location": location,
+            "message": message,
+            "data": data,
+            "timestamp": int(time.time() * 1000),
+        }
+        with open("debug-bfd048.log", "a", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _msg_date_iso(msg) -> str | None:
@@ -62,6 +82,8 @@ def fetch_unread() -> dict[str, Any]:
 
     fetched = 0
     skipped = 0
+    processed = 0
+    fetch_limit = max(1, int(settings.imap_fetch_limit))
     errors: list[str] = []
 
     try:
@@ -102,7 +124,21 @@ def fetch_unread() -> dict[str, Any]:
     with mailbox_cm as mailbox:
         mailbox.folder.set(settings.imap_folder)
         with get_conn(settings.db_path) as conn:
-            for msg in mailbox.fetch(AND(seen=False), mark_seen=settings.imap_mark_seen):
+            tx_start = time.time()
+            # region agent log
+            _debug_log(
+                "H3",
+                "app/fetch.py:fetch_unread",
+                "fetch_unread_db_write_started",
+                {"pid": os.getpid(), "folder": settings.imap_folder},
+            )
+            # endregion
+            for msg in mailbox.fetch(
+                AND(seen=False),
+                mark_seen=settings.imap_mark_seen,
+                limit=fetch_limit,
+            ):
+                processed += 1
                 uid = msg.uid
                 if not uid:
                     errors.append("missing uid on a message; skipped")
@@ -131,14 +167,54 @@ def fetch_unread() -> dict[str, Any]:
                         body_text=body,
                         imap_seen=1 if settings.imap_mark_seen else 0,
                     ):
+                        conn.commit()
                         fetched += 1
                     else:
                         skipped += 1
+                except sqlite3.OperationalError as e:
+                    if "database is locked" in str(e).lower():
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            pass
+                        # region agent log
+                        _debug_log(
+                            "H3",
+                            "app/fetch.py:fetch_unread",
+                            "fetch_unread_insert_locked",
+                            {"pid": os.getpid(), "uid": uid_s},
+                            run_id="post-fix",
+                        )
+                        # endregion
+                        errors.append(f"uid={uid_s}: database is locked")
+                        continue
+                    errors.append(f"uid={uid_s}: {e!s}")
                 except Exception as e:
                     errors.append(f"uid={uid_s}: {e!s}")
-            conn.commit()
+            # region agent log
+            _debug_log(
+                "H3",
+                "app/fetch.py:fetch_unread",
+                "fetch_unread_db_write_committed",
+                {
+                    "pid": os.getpid(),
+                    "fetched": fetched,
+                    "skipped": skipped,
+                    "processed": processed,
+                    "limit": fetch_limit,
+                    "duration_ms": int((time.time() - tx_start) * 1000),
+                },
+            )
+            # endregion
 
-    out: dict[str, Any] = {"ok": True, "fetched": fetched, "skipped": skipped, "errors": errors}
+    out: dict[str, Any] = {
+        "ok": True,
+        "fetched": fetched,
+        "skipped": skipped,
+        "errors": errors,
+        "limit": fetch_limit,
+        "truncated": processed >= fetch_limit,
+    }
     if errors:
         out["ok"] = False
     return out

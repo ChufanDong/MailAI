@@ -13,8 +13,54 @@ from openai import BadRequestError, OpenAI
 
 from app.config import Settings, settings
 from app.db import format_ai_context, get_email_by_id, kv_get, kv_set
-from app.fetch import load_imap_unseen_for_brief
 from app.imap_sync import apply_emails_read_state_bulk
+from app.services.brief_params_service import (
+    resolve_chat_brief_tool_defaults as svc_resolve_chat_brief_tool_defaults,
+    resolve_generate_brief_params as svc_resolve_generate_brief_params,
+    resolve_imap_unread_params as svc_resolve_imap_unread_params,
+)
+from app.services import brief_service as brief_svc
+from app.services.read_state_service import run_set_emails_read_state
+from app.services.ai_controller_service import build_controller_prompt_block
+from app.services.intent_router_service import (
+    INTENT_CALENDAR_ADD,
+    INTENT_CALENDAR_DELETE,
+    INTENT_CALENDAR_QUERY,
+    INTENT_CANCEL,
+    INTENT_CONFIRM,
+    route_intent,
+)
+from app.services.parameter_extractor_service import (
+    extract_delete_keyword as svc_extract_delete_keyword,
+    extract_delete_time_bucket as svc_extract_delete_time_bucket,
+    extract_schedule_from_text as svc_extract_schedule_from_text,
+)
+from app.services.confirmation_service import (
+    bind_proposals_for_confirmation,
+    clear_bound_confirmation,
+    get_bound_proposals,
+)
+from app.services.tool_executor_service import (
+    execute_confirm_changes,
+    execute_create_proposal,
+    execute_prepare_changes,
+)
+from app.services.chat_tools_service import (
+    CHAT_TOOL_FETCH_EMAIL,
+    build_chat_tools,
+    build_email_anchor_block,
+    run_chat_tool as svc_run_chat_tool,
+)
+from app.services.memory_service import get_preference_snapshot
+from app.services.calendar_service import (
+    confirm_chat_calendar_change_batch,
+    confirm_chat_calendar_proposal,
+    create_chat_calendar_change_batch,
+    create_chat_calendar_proposal,
+    find_calendar_events,
+    list_proposals,
+    set_calendar_events_selected_state_bulk,
+)
 from app.tzutil import SYDNEY_TZ
 
 KV_KEY_PROMPT = "ai_system_prompt"
@@ -72,10 +118,17 @@ CHAT_TOOL_INSTRUCTIONS_BLOCK = """【工具与意图】（与服务端注册的 
 - 用户要「从 IMAP 信箱**实时**拉当前文件夹里服务器未读」：调用 **generate_email_brief_imap_unread**。参数 max_emails（1–30）。需已配置 IMAP。若只需与界面一致的**本地**未读，优先 **generate_email_brief** + mail_filter=unread（并遵守上条「何时用 Dashboard 默认」规则）。
 - 用户追问某封邮件细节：调用 **fetch_email_fulltext**，参数 email_id（见下方【邮件索引】的 [ID: n]）。**不会**因拉全文而自动改已读/未读。
 - **set_emails_read_state**：**仅当用户明确指令时**调用（例如「把 12 和 15 标已读」「刚才简报里的邮件都标成未读」）。参数 **ids**（整数数组，邮件主键）、**read**（true=已读，false=未读）。合并简报成功时，工具 JSON 会含 **email_ids** 列出本次纳入简报的邮件，便于用户指认「简报里那些」。拉全文、生成简报、Dashboard 单封/批量摘要**均不会**自动改已读/未读；须由用户开口并由你调用本工具执行。
+- 当用户表达“帮我安排进日程表/加入日程”时：先调用 **create_calendar_proposal** 创建待确认提案，并先询问用户是否确认。只有用户在后续消息里明确同意（如“确认/是/同意”）时，才可调用 **confirm_calendar_proposal** 且 confirm=true 执行写入。若用户拒绝或取消，则 confirm=false。
+- 对 1 条或多条创建/删除请求，优先使用 **prepare_calendar_changes** 生成待确认批量提案，并向用户展示 affected_preview。仅在用户明确确认后，再调用 **confirm_calendar_changes**（confirm=true）执行；否则 confirm=false 取消。
+- 当用户要“取消/删除某日程”但没有给 event_id 时，先调用 **find_calendar_events** 根据关键词与可选日期找候选 event_id，再向用户确认具体要删哪条；确认后再走 prepare/confirm 的删除流程。
+- 当用户要求“只处理已选中的日程”时，调用 **find_calendar_events** 并传 selected_only=true；当用户明确要求“选中/取消选中某些日程”时，调用 **set_calendar_events_selected_state**（ids + selected）。
+- 当用户在询问信息（如“今天有什么日程”“有几封未读”）时，先查数据库再回答；不要凭记忆或想象给出数量/状态结论。
 
 工具返回为 role=tool 的 JSON。若有 brief 字段，请用自然语言向用户总结要点，勿整段堆砌 JSON/XML。
 
 禁止在回复正文里手写 <｜DSML｜、<|DSML| 或 XML 形式的伪工具调用；必须通过接口的 tools 调用上述函数。"""
+
+CONTROLLER_PROTOCOL_BLOCK = build_controller_prompt_block()
 
 DEFAULT_CHAT_DEEP_PROMPT = """你是一个高级数据情报分析师。
 刚才用户对某封特定的「活动/简报类」邮件产生了兴趣。我已经为你调取了该邮件的完整原始文本。
@@ -120,16 +173,14 @@ def resolve_chat_deep_prompt(conn: Any) -> str:
 
 def resolve_chat_brief_tool_defaults(conn: Any) -> tuple[int, str]:
     """对话里 generate_email_brief 的 Dashboard 默认：limit 与 mail_filter。"""
-    raw_lim = (kv_get(conn, KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT) or "").strip()
-    try:
-        lim = int(raw_lim)
-    except ValueError:
-        lim = DEFAULT_CHAT_BRIEF_TOOL_LIMIT
-    lim = max(1, min(30, lim))
-    raw_mf = (kv_get(conn, KV_KEY_CHAT_DEFAULT_MAIL_FILTER) or "").strip().lower()
-    if raw_mf not in ("all", "unread", "read"):
-        raw_mf = DEFAULT_CHAT_BRIEF_TOOL_MAIL_FILTER
-    return lim, raw_mf
+    return svc_resolve_chat_brief_tool_defaults(
+        conn,
+        kv_get,
+        limit_key=KV_KEY_CHAT_DEFAULT_BRIEF_LIMIT,
+        filter_key=KV_KEY_CHAT_DEFAULT_MAIL_FILTER,
+        default_limit=DEFAULT_CHAT_BRIEF_TOOL_LIMIT,
+        default_filter=DEFAULT_CHAT_BRIEF_TOOL_MAIL_FILTER,
+    )
 
 
 def resolve_chat_tool_generate_brief_params(conn: Any, args: dict[str, Any]) -> tuple[int, int, str]:
@@ -139,62 +190,17 @@ def resolve_chat_tool_generate_brief_params(conn: Any, args: dict[str, Any]) -> 
     「用户要未读、模型却未传 mail_filter」时仍按「全部最近 N 封」取信。
     """
     def_lim, def_mf = resolve_chat_brief_tool_defaults(conn)
-    raw_lim = args.get("limit")
-    if raw_lim is None:
-        limit = def_lim
-    else:
-        try:
-            limit = int(raw_lim)
-        except (TypeError, ValueError):
-            limit = def_lim
-    limit = max(1, min(30, limit))
-
-    raw_mf = args.get("mail_filter")
-    if raw_mf is None:
-        mail_filter = def_mf
-    else:
-        s = str(raw_mf).strip().lower()
-        if not s:
-            mail_filter = def_mf
-        elif s in ("all", "unread", "read"):
-            mail_filter = s
-        else:
-            mail_filter = def_mf
-
-    raw_mbe = args.get("max_body_each")
-    if raw_mbe is None:
-        mbe = 3500
-    else:
-        try:
-            mbe = int(raw_mbe)
-        except (TypeError, ValueError):
-            mbe = 3500
-    mbe = max(500, min(16000, mbe))
-    return limit, mbe, mail_filter
+    return svc_resolve_generate_brief_params(
+        args,
+        default_limit=def_lim,
+        default_filter=def_mf,
+    )
 
 
 def resolve_chat_tool_imap_unread_params(conn: Any, args: dict[str, Any]) -> tuple[int, int]:
     """省略的 max_emails 使用 Dashboard 的默认 limit（与本地简报默认封数一致）。"""
     def_lim, _ = resolve_chat_brief_tool_defaults(conn)
-    raw_me = args.get("max_emails")
-    if raw_me is None:
-        max_em = def_lim
-    else:
-        try:
-            max_em = int(raw_me)
-        except (TypeError, ValueError):
-            max_em = def_lim
-    max_em = max(1, min(30, max_em))
-    raw_mbe = args.get("max_body_each")
-    if raw_mbe is None:
-        mbe = 3500
-    else:
-        try:
-            mbe = int(raw_mbe)
-        except (TypeError, ValueError):
-            mbe = 3500
-    mbe = max(500, min(16000, mbe))
-    return max_em, mbe
+    return svc_resolve_imap_unread_params(args, default_limit=def_lim)
 
 
 def chat_brief_dashboard_defaults_block(conn: Any) -> str:
@@ -363,103 +369,24 @@ def process_pending_emails(
 
 
 def resolve_brief_system_prompt(conn: Any) -> str:
-    raw = (kv_get(conn, KV_KEY_BRIEF_PROMPT) or "").strip()
-    return raw if raw else DEFAULT_BRIEF_SYSTEM_PROMPT
+    return brief_svc.resolve_brief_system_prompt(
+        conn,
+        kv_get_fn=kv_get,
+        key_brief_prompt=KV_KEY_BRIEF_PROMPT,
+        default_brief_prompt=DEFAULT_BRIEF_SYSTEM_PROMPT,
+    )
 
 
 def get_brief_panel_state(conn: Any) -> dict[str, Any]:
-    return {
-        "brief_system_prompt": resolve_brief_system_prompt(conn),
-        "last_brief": kv_get(conn, KV_KEY_BRIEF_LAST) or "",
-        "last_brief_at": kv_get(conn, KV_KEY_BRIEF_AT) or "",
-        "last_brief_count": kv_get(conn, KV_KEY_BRIEF_COUNT) or "",
-    }
-
-
-def _build_brief_user_blob(rows: list[dict[str, Any]], max_body_each: int) -> str:
-    parts: list[str] = []
-    for i, r in enumerate(rows, 1):
-        subj = r.get("subject") or ""
-        frm = r.get("from_display") or r.get("from_addr") or ""
-        to_ = r.get("to_addrs") or ""
-        dt = r.get("date_iso") or r.get("fetched_at") or ""
-        imap_seen = r.get("imap_seen")
-        if imap_seen is None:
-            seen_line = "- 本地状态: （未知）\n"
-        else:
-            seen_line = "- 本地状态: " + ("已读" if int(imap_seen) else "未读") + "\n"
-        body = (r.get("body_text") or "").strip()
-        if len(body) > max_body_each:
-            body = body[:max_body_each] + "\n…[正文已截断]"
-        asum = (r.get("ai_summary") or "").strip()
-        asum_line = f"\n单封 AI 摘要(JSON):\n{asum[:1200]}" + ("…" if len(asum) > 1200 else "") if asum else ""
-        parts.append(
-            f"### 邮件 {i} · [ID: {r.get('id')}]\n"
-            f"- 主题: {subj}\n"
-            f"- 发件人: {frm}\n"
-            f"- 收件人: {to_}\n"
-            f"- 时间: {dt}\n"
-            f"{seen_line}"
-            f"{asum_line}"
-            f"- 正文摘录:\n{body or '（无正文）'}"
-        )
-    return "\n\n---\n\n".join(parts)
-
-
-def _run_brief_llm_and_save(
-    conn: Any,
-    cfg: Settings,
-    rows: list[dict[str, Any]],
-    *,
-    max_body_each: int,
-    mode: str = "recent_db",
-    mail_filter: str | None = None,
-) -> dict[str, Any]:
-    if not rows:
-        return {"ok": False, "error": "没有可用于简报的邮件", "mode": mode}
-    conf = resolve_ai_config(conn, cfg)
-    if not conf["api_key"]:
-        return {"ok": False, "error": "未配置 AI_API_KEY（请在 .env 中设置）", "mode": mode}
-
-    mbe = max(200, min(16000, int(max_body_each)))
-    user_blob = _build_brief_user_blob(rows, max_body_each=mbe)
-    system_prompt = augment_system_prompt_with_time(resolve_brief_system_prompt(conn))
-    client = make_client(conf["api_key"], conf["base_url"])
-    try:
-        resp = client.chat.completions.create(
-            model=conf["model"],
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": f"以下共 {len(rows)} 封邮件，请生成一份合并简报：\n\n{user_blob}",
-                },
-            ],
-        )
-        text = (resp.choices[0].message.content or "").strip()
-    except Exception as e:
-        return {"ok": False, "error": str(e), "mode": mode}
-
-    now = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d %H:%M Australia/Sydney")
-    kv_set(conn, KV_KEY_BRIEF_LAST, text)
-    kv_set(conn, KV_KEY_BRIEF_AT, now)
-    kv_set(conn, KV_KEY_BRIEF_COUNT, str(len(rows)))
-    conn.commit()
-    custom_brief_sys = bool((kv_get(conn, KV_KEY_BRIEF_PROMPT) or "").strip())
-    email_ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-    out: dict[str, Any] = {
-        "ok": True,
-        "brief": text,
-        "used_count": len(rows),
-        "email_ids": email_ids,
-        "last_brief_at": now,
-        "mode": mode,
-        # 与面板「简报 System Prompt」一致：有保存则用 KV，否则用内置 DEFAULT_BRIEF_SYSTEM_PROMPT
-        "brief_system_prompt_source": "dashboard_kv" if custom_brief_sys else "default_builtin",
-    }
-    if mail_filter is not None:
-        out["mail_filter"] = mail_filter
-    return out
+    return brief_svc.get_brief_panel_state(
+        conn,
+        kv_get_fn=kv_get,
+        key_brief_prompt=KV_KEY_BRIEF_PROMPT,
+        key_brief_last=KV_KEY_BRIEF_LAST,
+        key_brief_at=KV_KEY_BRIEF_AT,
+        key_brief_count=KV_KEY_BRIEF_COUNT,
+        default_brief_prompt=DEFAULT_BRIEF_SYSTEM_PROMPT,
+    )
 
 
 def run_email_brief(
@@ -470,60 +397,22 @@ def run_email_brief(
     max_body_each: int = 3500,
     mail_filter: str = "all",
 ) -> dict[str, Any]:
-    """
-    本地库合并简报。mail_filter: all=最近入库 N 封；unread=仅未读后取 N 封；read=仅已读后取 N 封。
-    顺序均为 fetched_at DESC。
-    """
-    cfg = cfg or settings
-    lim = max(1, min(30, int(limit)))
-    mf = (mail_filter or "all").strip().lower()
-    if mf not in ("all", "unread", "read"):
-        mf = "all"
-    if mf == "unread":
-        where = "WHERE COALESCE(imap_seen, 0) = 0"
-    elif mf == "read":
-        where = "WHERE COALESCE(imap_seen, 0) != 0"
-    else:
-        where = ""
-    cur = conn.execute(
-        f"""
-        SELECT id, subject, from_addr, from_display, to_addrs, date_iso, fetched_at,
-               body_text, ai_summary, imap_seen
-        FROM emails
-        {where}
-        ORDER BY fetched_at DESC
-        LIMIT ?
-        """,
-        (lim,),
-    )
-    rows = [dict(r) for r in cur.fetchall()]
-    if not rows:
-        if mf == "unread":
-            err = "本地库中没有未读邮件（无 imap_seen=0 的记录）。"
-            ah = (
-                "请明确告知用户：当前本地库没有未读邮件，无法生成未读简报；不要编造邮件或简报。"
-                "可提示用户先「抓取未读」、或确认邮件是否已全部标为已读。"
-            )
-        elif mf == "read":
-            err = "本地库中没有已读邮件（无 imap_seen≠0 的记录）。"
-            ah = "请明确告知用户：当前没有已读邮件可供该筛选条件下的简报，不要编造内容。"
-        else:
-            err = "数据库中暂无邮件。"
-            ah = "请明确告知用户：本地库尚无邮件，可先配置 IMAP 并抓取；不要编造简报。"
-        return {
-            "ok": False,
-            "error": err,
-            "mode": "recent_db",
-            "mail_filter": mf,
-            "assistant_hint": ah,
-        }
-    return _run_brief_llm_and_save(
+    return brief_svc.run_email_brief(
         conn,
-        cfg,
-        rows,
+        cfg or settings,
+        limit=limit,
         max_body_each=max_body_each,
-        mode="recent_db",
-        mail_filter=mf,
+        mail_filter=mail_filter,
+        resolve_ai_config_fn=resolve_ai_config,
+        make_client_fn=make_client,
+        augment_prompt_fn=augment_system_prompt_with_time,
+        kv_get_fn=kv_get,
+        kv_set_fn=kv_set,
+        key_brief_prompt=KV_KEY_BRIEF_PROMPT,
+        key_brief_last=KV_KEY_BRIEF_LAST,
+        key_brief_at=KV_KEY_BRIEF_AT,
+        key_brief_count=KV_KEY_BRIEF_COUNT,
+        default_brief_prompt=DEFAULT_BRIEF_SYSTEM_PROMPT,
     )
 
 
@@ -534,307 +423,113 @@ def run_email_brief_from_imap_unread(
     max_emails: int = 30,
     max_body_each: int = 3500,
 ) -> dict[str, Any]:
-    cfg = cfg or settings
-    meta = load_imap_unseen_for_brief(conn, max_emails=max_emails)
-    if not meta.get("ok"):
-        return {
-            "ok": False,
-            "error": meta.get("error", "IMAP 未读拉取失败"),
-            "detail": meta.get("detail"),
-            "mode": "imap_unread",
-            "assistant_hint": (
-                "请如实说明无法从邮箱拉取未读（未配置 IMAP、网络或登录失败等），不要编造简报。"
-                "可建议用户检查 .env 中的 IMAP 配置。"
-            ),
-        }
-    rows = meta.get("rows") or []
-    if not rows:
-        return {
-            "ok": False,
-            "error": meta.get("message") or "当前 IMAP 文件夹中没有未读邮件",
-            "mode": "imap_unread",
-            "unread_count": 0,
-            "assistant_hint": (
-                "请明确告知用户：当前邮箱（配置的 IMAP 文件夹）里没有未读邮件，或未能成功入库；"
-                "不要编造邮件或简报。可说明这与「本地库未读」可能不一致，若需可改用本地未读简报。"
-            ),
-        }
-    return _run_brief_llm_and_save(
+    return brief_svc.run_email_brief_from_imap_unread(
         conn,
-        cfg,
-        rows,
+        cfg or settings,
+        max_emails=max_emails,
         max_body_each=max_body_each,
-        mode="imap_unread",
+        resolve_ai_config_fn=resolve_ai_config,
+        make_client_fn=make_client,
+        augment_prompt_fn=augment_system_prompt_with_time,
+        kv_get_fn=kv_get,
+        kv_set_fn=kv_set,
+        key_brief_prompt=KV_KEY_BRIEF_PROMPT,
+        key_brief_last=KV_KEY_BRIEF_LAST,
+        key_brief_at=KV_KEY_BRIEF_AT,
+        key_brief_count=KV_KEY_BRIEF_COUNT,
+        default_brief_prompt=DEFAULT_BRIEF_SYSTEM_PROMPT,
     )
 
 
-CHAT_TOOL_FETCH_EMAIL = "fetch_email_fulltext"
-CHAT_TOOL_GENERATE_BRIEF = "generate_email_brief"
-CHAT_TOOL_BRIEF_IMAP_UNREAD = "generate_email_brief_imap_unread"
-CHAT_TOOL_SET_EMAILS_READ_STATE = "set_emails_read_state"
-
-CHAT_TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": CHAT_TOOL_FETCH_EMAIL,
-            "description": (
-                "从本地 SQLite 数据库读取指定主键 id 的邮件全文（清洗后的正文 body_text）及元数据。"
-                "当用户追问活动细节、时间地点、报名链接等，而当前对话里只有摘要/简报、没有全文时必须调用；"
-                "不要猜测或编造正文中不存在的内容。id 来自系统提供的「邮件索引」中的 [ID: 数字] 或用户明确给出的数字。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "email_id": {
-                        "type": "integer",
-                        "description": "邮件在数据库表 emails 中的主键 id（正整数）。",
-                    }
-                },
-                "required": ["email_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": CHAT_TOOL_GENERATE_BRIEF,
-            "description": (
-                "根据本地数据库生成合并 Markdown 简报，按入库时间从新到旧取信，并写入本地与面板。"
-                "若用户与对话人设已指定「近 N 封」或「未读/已读」，须在参数中写明；"
-                "若省略 limit/mail_filter，服务端会用 Dashboard 默认补全（不是固定「全部+10」）。"
-                "若返回 ok:false，阅读 assistant_hint，如实告知用户，勿编造简报。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "mail_filter 筛完后取最近多少封 1–30。用户说「近 15 封」→15；未指定时见【简报工具 · Dashboard 默认】的 limit。",
-                    },
-                    "mail_filter": {
-                        "type": "string",
-                        "enum": ["all", "unread", "read"],
-                        "description": (
-                            "all / unread / read。用户或对话人设已要求只看未读或已读时与之对齐；"
-                            "均未提及时采用【简报工具 · Dashboard 默认】的 mail_filter。"
-                        ),
-                    },
-                    "max_body_each": {
-                        "type": "integer",
-                        "description": "可选。每封正文最大字符数 500–16000，默认 3500。",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": CHAT_TOOL_BRIEF_IMAP_UNREAD,
-            "description": (
-                "针对 IMAP **当前文件夹中服务器未读**邮件：拉取入库（mark_seen=False 不标记已读）后生成合并简报。"
-                "需配置 .env 的 IMAP。若用户要的是**本地库**未读，优先用 generate_email_brief + mail_filter=unread。"
-                "若工具返回 ok:false，根据 error 与 assistant_hint 如实回复，不要编造简报。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "max_emails": {
-                        "type": "integer",
-                        "description": "最多从服务器拉取几封未读 1–30；省略时由服务端使用与【简报工具 · Dashboard 默认】相同的 limit。",
-                    },
-                    "max_body_each": {
-                        "type": "integer",
-                        "description": "可选。每封正文最大字符数 500–16000，默认 3500。",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": CHAT_TOOL_SET_EMAILS_READ_STATE,
-            "description": (
-                "将指定邮件标为已读或未读（更新本地 imap_seen，并尽量同步邮箱已读状态）。"
-                "**仅当用户在对话中明确要求时调用**（例如指定 [ID: n]、或「把刚才简报里的邮件标已读」）；"
-                "不要仅因看过全文或生成过简报就自动调用。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "ids": {
-                        "type": "array",
-                        "items": {"type": "integer"},
-                        "description": "邮件主键 id 列表，最多 200 条。",
-                    },
-                    "read": {
-                        "type": "boolean",
-                        "description": "true=标为已读，false=标为未读。",
-                    },
-                },
-                "required": ["ids", "read"],
-            },
-        },
-    },
-]
-
-
-def _tool_set_emails_read_state(conn: Any, args: dict[str, Any]) -> str:
-    ids_raw = args.get("ids")
-    if not isinstance(ids_raw, list) or len(ids_raw) == 0:
-        return json.dumps({"ok": False, "error": "ids 须为非空整数数组"}, ensure_ascii=False)
-    parsed: list[int] = []
-    for x in ids_raw[:200]:
-        try:
-            parsed.append(int(x))
-        except (TypeError, ValueError):
-            continue
-    if not parsed:
-        return json.dumps({"ok": False, "error": "ids 中无有效整数"}, ensure_ascii=False)
-    ids_u = list(dict.fromkeys(parsed))
-    rarg = args.get("read")
-    if rarg is None:
-        return json.dumps(
-            {"ok": False, "error": "缺少 read：true 为已读，false 为未读"},
-            ensure_ascii=False,
-        )
-    if isinstance(rarg, bool):
-        read = rarg
-    elif isinstance(rarg, str):
-        s = rarg.strip().lower()
-        read = s in ("1", "true", "yes", "已读")
-    else:
-        read = bool(rarg)
-    out = apply_emails_read_state_bulk(conn, ids_u, read)
-    return json.dumps(
-        {
-            "ok": out.get("ok", True),
-            "read": read,
-            "updated": out.get("updated", 0),
-            "errors": out.get("errors", []),
-            "imap": out.get("imap"),
-            "hint": "仅在用户明确要求时调用本工具；本地与邮箱状态已按 read 参数更新（未配置 IMAP 时可能仅本地）。",
-        },
-        ensure_ascii=False,
-    )
-
-
-def _build_email_anchor_block(conn: Any, *, limit: int = 60) -> str:
-    lim = max(1, min(120, int(limit)))
-    cur = conn.execute(
-        """
-        SELECT id, subject, from_display, from_addr, date_iso, fetched_at, imap_seen
-        FROM emails
-        ORDER BY fetched_at DESC
-        LIMIT ?
-        """,
-        (lim,),
-    )
-    lines: list[str] = [
-        "【邮件索引｜以下为本地库中最近入库的邮件（含本地已读/未读），引用时请使用方括号内的整数 id 作为 fetch_email_fulltext 的参数】"
-    ]
-    for row in cur.fetchall():
-        sid = row["id"]
-        subj = (row["subject"] or "").strip() or "（无主题）"
-        who = (row["from_display"] or row["from_addr"] or "").strip() or "—"
-        when = (row["date_iso"] or row["fetched_at"] or "").strip() or "—"
-        imap_seen = row["imap_seen"]
-        tag = "未读" if (imap_seen is None or int(imap_seen) == 0) else "已读"
-        if len(subj) > 100:
-            subj = subj[:100] + "…"
-        lines.append(f"[ID: {sid}] [{tag}] {subj}  ·  {who}  ·  {when}")
-    if len(lines) == 1:
-        lines.append("（当前库中暂无邮件）")
-    return "\n".join(lines)
-
-
-def _tool_fetch_email_fulltext(conn: Any, email_id: int) -> str:
-    row = get_email_by_id(conn, int(email_id))
-    if row is None:
-        return json.dumps({"ok": False, "error": "邮件不存在", "email_id": email_id}, ensure_ascii=False)
-    body = (row.get("body_text") or "").strip()
-    max_len = 80000
-    if len(body) > max_len:
-        body = body[:max_len] + "\n…[正文已截断]"
-    payload = {
-        "ok": True,
-        "email_id": row["id"],
-        "subject": row.get("subject"),
-        "from_display": row.get("from_display") or row.get("from_addr"),
-        "from_addr": row.get("from_addr"),
-        "to_addrs": row.get("to_addrs"),
-        "date_iso": row.get("date_iso"),
-        "fetched_at": row.get("fetched_at"),
-        "body_text": body or "（无正文）",
-    }
-    return json.dumps(payload, ensure_ascii=False)
-
-
-def _brief_result_to_tool_json(result: dict[str, Any]) -> str:
-    if not result.get("ok"):
-        out = dict(result)
-        if not out.get("assistant_hint"):
-            out["assistant_hint"] = (
-                "简报未生成。请根据 error 向用户如实说明原因，不要编造邮件内容或简报正文。"
-            )
-        return json.dumps(out, ensure_ascii=False)
-    brief_full = result.get("brief") or ""
-    cap = 28000
-    truncated = len(brief_full) > cap
-    brief_out = brief_full[:cap] + (
-        "\n…[简报过长已截断；全文已写入网页「简报输出」与本地库]" if truncated else ""
-    )
-    payload: dict[str, Any] = {
-        "ok": True,
-        "brief": brief_out,
-        "brief_truncated": truncated,
-        "used_count": result.get("used_count"),
-        "last_brief_at": result.get("last_brief_at"),
-        "mode": result.get("mode"),
-        "brief_system_prompt_source": result.get("brief_system_prompt_source"),
-        "hint": (
-            "合并简报的正文由**独立一次**模型请求生成，system 已使用面板「简报 System Prompt」"
-            "（存于数据库 app_kv.ai_brief_system_prompt；未保存则用内置默认）。"
-            "当前外层对话的 system 只影响你如何向用户转述本 JSON。"
-        ),
-    }
-    if result.get("mail_filter") is not None:
-        payload["mail_filter"] = result.get("mail_filter")
-    if result.get("email_ids") is not None:
-        payload["email_ids"] = result.get("email_ids")
-    return json.dumps(payload, ensure_ascii=False)
+CHAT_TOOLS: list[dict[str, Any]] = build_chat_tools()
 
 
 def _run_chat_tool(conn: Any, cfg: Settings, name: str, arguments_json: str) -> str:
-    try:
-        args = json.loads(arguments_json or "{}")
-    except json.JSONDecodeError:
-        return json.dumps({"ok": False, "error": "工具参数不是合法 JSON"}, ensure_ascii=False)
-    if name == CHAT_TOOL_FETCH_EMAIL:
-        eid = args.get("email_id")
-        if eid is None:
-            return json.dumps({"ok": False, "error": "缺少 email_id"}, ensure_ascii=False)
-        try:
-            return _tool_fetch_email_fulltext(conn, int(eid))
-        except (TypeError, ValueError):
-            return json.dumps({"ok": False, "error": "email_id 须为整数"}, ensure_ascii=False)
-    if name == CHAT_TOOL_GENERATE_BRIEF:
-        limit, mbe, mail_filter = resolve_chat_tool_generate_brief_params(conn, args)
-        r = run_email_brief(
-            conn, cfg, limit=limit, max_body_each=mbe, mail_filter=mail_filter
+    def _to_bool_arg(v: Any) -> bool:
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in ("true", "1", "yes", "y", "是", "确认", "同意"):
+                return True
+            if s in ("false", "0", "no", "n", "否", "取消", "不同意"):
+                return False
+        return bool(v)
+
+    def _create_calendar(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        return create_chat_calendar_proposal(
+            _conn,
+            title=str(_args.get("title") or ""),
+            start_iso=str(_args.get("start_iso") or ""),
+            detail=_args.get("detail"),
+            end_iso=_args.get("end_iso"),
+            timezone=_args.get("timezone") or "Australia/Sydney",
+            action_id=_args.get("action_id"),
         )
-        return _brief_result_to_tool_json(r)
-    if name == CHAT_TOOL_BRIEF_IMAP_UNREAD:
-        max_em, mbe = resolve_chat_tool_imap_unread_params(conn, args)
-        r = run_email_brief_from_imap_unread(conn, cfg, max_emails=max_em, max_body_each=mbe)
-        return _brief_result_to_tool_json(r)
-    if name == CHAT_TOOL_SET_EMAILS_READ_STATE:
-        return _tool_set_emails_read_state(conn, args)
-    return json.dumps({"ok": False, "error": f"未知工具: {name}"}, ensure_ascii=False)
+
+    def _confirm_calendar(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        pid = _args.get("proposal_id")
+        if pid is None:
+            return {"ok": False, "error": "缺少 proposal_id"}
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "proposal_id 须为整数"}
+        return confirm_chat_calendar_proposal(
+            _conn,
+            proposal_id=pid_i,
+            confirm=_to_bool_arg(_args.get("confirm")),
+        )
+
+    def _prepare_calendar_changes(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        return create_chat_calendar_change_batch(
+            _conn,
+            operations=_args.get("operations") or [],
+        )
+
+    def _confirm_calendar_changes(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        return confirm_chat_calendar_change_batch(
+            _conn,
+            proposal_ids=_args.get("proposal_ids") or [],
+            confirm=_to_bool_arg(_args.get("confirm")),
+        )
+
+    def _find_calendar_events(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        return find_calendar_events(
+            _conn,
+            keyword=_args.get("keyword"),
+            date_key=_args.get("date_key"),
+            limit=_args.get("limit") or 30,
+            selected_only=_to_bool_arg(_args.get("selected_only")),
+        )
+
+    def _set_calendar_selected(_conn: Any, _args: dict[str, Any]) -> dict[str, Any]:
+        return set_calendar_events_selected_state_bulk(
+            _conn,
+            ids=_args.get("ids") or [],
+            selected=_to_bool_arg(_args.get("selected")),
+        )
+
+    return svc_run_chat_tool(
+        conn,
+        cfg,
+        name,
+        arguments_json,
+        get_email_by_id_fn=get_email_by_id,
+        resolve_brief_params_fn=resolve_chat_tool_generate_brief_params,
+        resolve_imap_params_fn=resolve_chat_tool_imap_unread_params,
+        run_email_brief_fn=run_email_brief,
+        run_email_brief_imap_fn=run_email_brief_from_imap_unread,
+        run_set_state_fn=lambda _conn, _args: run_set_emails_read_state(
+            _conn, _args, apply_bulk_fn=apply_emails_read_state_bulk
+        ),
+        run_create_calendar_proposal_fn=_create_calendar,
+        run_confirm_calendar_proposal_fn=_confirm_calendar,
+        run_prepare_calendar_changes_fn=_prepare_calendar_changes,
+        run_confirm_calendar_changes_fn=_confirm_calendar_changes,
+        run_find_calendar_events_fn=_find_calendar_events,
+        run_set_calendar_selected_fn=_set_calendar_selected,
+    )
 
 
 def _normalize_dsml_pipes(text: str) -> str:
@@ -918,10 +613,590 @@ def _assistant_message_to_api_dict(msg: Any) -> dict[str, Any]:
     return {"role": "assistant", "content": (c or "").strip() or ""}
 
 
+def _is_confirm_text(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    confirms = {"确认", "是", "好的", "同意", "确认执行", "ok", "yes", "y", "true"}
+    if s in confirms:
+        return True
+    return ("确认" in s and len(s) <= 16)
+
+
+def _is_delete_intent(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    return any(k in s for k in ("取消", "删除", "删掉", "去掉", "remove", "cancel", "delete"))
+
+
+def _is_cancel_text(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    return s in {"取消", "不用了", "不需要", "算了", "no", "n", "cancel", "false"}
+
+
+def _is_add_calendar_intent(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    return any(
+        k in s
+        for k in (
+            "添加进日程",
+            "加入日程",
+            "安排进日程",
+            "添加到日程",
+            "加到日程",
+            "加进日程",
+            "新建日程",
+            "创建日程",
+            "记到日程",
+            "记一下日程",
+            "加入日历",
+            "添加到日历",
+            "add to calendar",
+        )
+    )
+
+
+def _cn_num_to_int(token: str) -> int | None:
+    t = (token or "").strip()
+    if not t:
+        return None
+    if t.isdigit():
+        return int(t)
+    m = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    if t == "十":
+        return 10
+    if t.startswith("十") and len(t) == 2 and t[1] in m:
+        return 10 + m[t[1]]
+    if t.endswith("十") and len(t) == 2 and t[0] in m:
+        return m[t[0]] * 10
+    if len(t) == 3 and t[1] == "十" and t[0] in m and t[2] in m:
+        return m[t[0]] * 10 + m[t[2]]
+    return None
+
+
+def _extract_schedule_from_text(text: str) -> dict[str, Any] | None:
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = re.search(r"(今天|今日)?\s*(上午|下午|晚上|今晚|早上)?\s*([0-9一二三四五六七八九十两]{1,3})点(?:\s*([0-9]{1,2})分?)?\s*(.*)", s)
+    period = ""
+    hour_raw = ""
+    minute_raw = "0"
+    tail = ""
+    if m:
+        period = (m.group(2) or "").strip()
+        hour_raw = m.group(3) or ""
+        minute_raw = m.group(4) or "0"
+        tail = (m.group(5) or "").strip()
+    else:
+        # 兼容乱序句式：如“今天上我我要去超市 十点 加入日程”
+        tm = re.search(r"(上午|下午|晚上|今晚|早上)?\s*([0-9一二三四五六七八九十两]{1,3})点(?:\s*([0-9]{1,2})分?)?", s)
+        if not tm:
+            return None
+        period = (tm.group(1) or "").strip()
+        hour_raw = tm.group(2) or ""
+        minute_raw = tm.group(3) or "0"
+        tail = s
+    hour = _cn_num_to_int(hour_raw)
+    if hour is None:
+        return None
+    minute = int(minute_raw) if minute_raw.isdigit() else 0
+    if period in ("下午", "晚上", "今晚") and hour < 12:
+        hour += 12
+    title = tail or s
+    title = re.sub(r"(今天|今日|上午|下午|晚上|今晚|早上|加入日程|添加进日程|安排进日程|添加到日程|加到日程)", " ", title)
+    title = re.sub(r"([0-9一二三四五六七八九十两]{1,3})点(?:\s*[0-9]{1,2}分?)?", " ", title)
+    title = re.sub(r"(我|我要|我想|请|帮我|一下)", " ", title)
+    title = re.sub(r"\s+", " ", title).strip()
+    if not title:
+        title = "待办事项"
+    date_key = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+    start_iso = f"{date_key}T{hour:02d}:{minute:02d}:00"
+    return {"title": title, "start_iso": start_iso}
+
+
+def _looks_like_schedule_statement(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return False
+    if _is_delete_intent(s) or _is_confirm_text(s) or _is_cancel_text(s):
+        return False
+    # 有明确时间表达，且不是查询句，优先视为“新建事项”
+    has_time = bool(re.search(r"([0-9一二三四五六七八九十两]{1,3})点", s))
+    is_question = ("?" in s) or ("？" in s) or any(k in s for k in ("什么", "哪些", "多少", "查看", "列出"))
+    return has_time and (not is_question)
+
+
+def _find_recent_schedule_payload(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for m in reversed(messages[-12:]):
+        if m.get("role") != "user":
+            continue
+        c = str(m.get("content") or "").strip()
+        if not c:
+            continue
+        if _is_confirm_text(c) or _is_add_calendar_intent(c):
+            continue
+        parsed = _extract_schedule_from_text(c)
+        if parsed:
+            return parsed
+    return None
+
+
+def _extract_delete_keyword(text: str) -> str:
+    s = (text or "").strip()
+    for w in ["今日的", "今天的", "今晚的", "今天", "今晚", "日程", "安排", "事件", "删除", "取消", "删掉", "把", "请", "帮我", "一下"]:
+        s = s.replace(w, " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    # 取首段关键词，避免过长句子影响检索
+    return s[:20]
+
+
+def _normalize_delete_keyword(kw: str) -> str:
+    s = (kw or "").strip()
+    for w in [
+        "那个",
+        "这个",
+        "的那个",
+        "的一项",
+        "的一条",
+        "的",
+        "去",
+        "一下",
+        "一个",
+        "这条",
+        "那条",
+        "上午",
+        "下午",
+        "晚上",
+        "早上",
+        "所有",
+        "全部",
+        "都",
+    ]:
+        s = s.replace(w, " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:20]
+
+
+def _is_calendar_info_query(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    if _is_delete_intent(s) or _is_add_calendar_intent(s) or _is_confirm_text(s):
+        return False
+    has_calendar_word = any(k in s for k in ("日程", "行程", "日历", "calendar"))
+    has_question_word = any(k in s for k in ("?", "？", "哪些", "什么", "多少", "查看", "看看", "列出"))
+    has_today_word = any(k in s for k in ("今天", "今日", "今晚", "明天", "本周"))
+    return has_calendar_word and (has_question_word or has_today_word)
+
+
+def _delete_time_bucket(text: str) -> str | None:
+    s = (text or "").strip().lower()
+    if any(k in s for k in ("上午", "早上", "早晨", "am")):
+        return "morning"
+    if any(k in s for k in ("下午", "晚上", "今晚", "pm")):
+        return "afternoon"
+    return None
+
+
+def _filter_events_by_time_bucket(items: list[dict[str, Any]], bucket: str | None) -> list[dict[str, Any]]:
+    if not bucket:
+        return items
+    out: list[dict[str, Any]] = []
+    for it in items:
+        raw = str(it.get("start_iso") or "")
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        hour = int(dt.hour)
+        if bucket == "morning" and hour < 12:
+            out.append(it)
+        elif bucket == "afternoon" and hour >= 12:
+            out.append(it)
+    return out
+
+
+def _filter_events_by_keyword(items: list[dict[str, Any]], keyword: str | None) -> list[dict[str, Any]]:
+    kw = _normalize_delete_keyword(keyword or "")
+    if not kw:
+        return items
+    generic_tokens = {"所有", "全部", "都", "那个", "这个"}
+    tokens = [t for t in re.split(r"\s+", kw) if t and t not in generic_tokens]
+    if not tokens:
+        return items
+    out: list[dict[str, Any]] = []
+    for it in items:
+        title = str(it.get("title") or "")
+        detail = str(it.get("detail") or "")
+        hay = (title + " " + detail).lower()
+        # 规则：任一 token 命中即可；兼容“去超市”匹配“去楼下超市”
+        matched = any((tok.lower() in hay) for tok in tokens)
+        if matched:
+            out.append(it)
+    return out
+
+
+def _parse_today_hm_to_iso(hm_text: str) -> str | None:
+    m = re.search(r"([0-9]{1,2}):([0-9]{2})", hm_text or "")
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    if hh < 0 or hh > 23 or mm < 0 or mm > 59:
+        return None
+    today = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+    return f"{today}T{hh:02d}:{mm:02d}:00+10:00"
+
+
+def _extract_batch_from_assistant_table(messages: list[dict[str, str]]) -> list[dict[str, Any]]:
+    # 兼容多类表格：
+    # | 🚗 | 去看车 | 今天 10:00 |
+    # | 🚗 | 去看车 | 今天 10:00 - 11:00 |
+    # | 🚗 09:00-10:00 | 洗车 | 说明 |
+    for m in reversed(messages[-20:]):
+        if m.get("role") != "assistant":
+            continue
+        content = str(m.get("content") or "")
+        # 对“建议时间线/今日建议”也允许提取，支撑“按你的安排给我今天日程”
+        if all(k not in content for k in ("待确认", "确认把", "建议时间线", "今日建议", "安排如下", "| 时间 |")):
+            continue
+        ops: list[dict[str, Any]] = []
+        for line in content.splitlines():
+            if "|" not in line:
+                continue
+            cols = [c.strip() for c in line.split("|")]
+            if len(cols) < 3:
+                continue
+            # 去掉 markdown 强调和 emoji 噪声
+            norm = [re.sub(r"\*+", "", c).strip() for c in cols]
+            if any(x in "".join(norm) for x in ("---", "时间", "活动", "说明")):
+                continue
+            # 找到包含 HH:MM 的列作为时间列
+            time_part = ""
+            time_idx = -1
+            for i, c in enumerate(norm):
+                if re.search(r"[0-9]{1,2}:[0-9]{2}", c):
+                    time_part = c
+                    time_idx = i
+                    break
+            if not time_part:
+                continue
+            # 标题优先取时间列后一个，否则取首个非空非时间文本列
+            title = ""
+            if 0 <= time_idx + 1 < len(norm):
+                cand = norm[time_idx + 1]
+                if cand and not re.search(r"[0-9]{1,2}:[0-9]{2}", cand) and (not re.fullmatch(r"[0-9]+", cand)):
+                    title = cand
+            if not title:
+                for c in norm:
+                    if c and (not re.search(r"[0-9]{1,2}:[0-9]{2}", c)) and (not re.fullmatch(r"[0-9]+", c)) and c not in ("#", "事项", "活动", "时间", "说明"):
+                        title = c
+                        break
+            title = re.sub(r"^[^A-Za-z0-9\u4e00-\u9fff]+", "", title).strip()
+            if not title:
+                continue
+            start_iso = _parse_today_hm_to_iso(time_part.replace("–", "-"))
+            if not start_iso:
+                continue
+            ops.append({"op": "create", "title": title, "start_iso": start_iso})
+        if ops:
+            return ops
+    return []
+
+
+def _extract_relative_anchor(text: str) -> tuple[str | None, str | None]:
+    s = (text or "").strip()
+    m1 = re.search(r"(.+?)之前", s)
+    if m1:
+        anchor = m1.group(1)
+        anchor = re.sub(r"(今天|今日|日程|删除|把|的)", " ", anchor)
+        anchor = re.sub(r"\s+", " ", anchor).strip()
+        return ("before", anchor or None)
+    m2 = re.search(r"(.+?)之后", s)
+    if m2:
+        anchor = m2.group(1)
+        anchor = re.sub(r"(今天|今日|日程|删除|把|的)", " ", anchor)
+        anchor = re.sub(r"\s+", " ", anchor).strip()
+        return ("after", anchor or None)
+    return (None, None)
+
+
+def _is_mail_info_query(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    has_mail_word = any(k in s for k in ("邮件", "邮箱", "mail"))
+    has_explicit_stat_word = any(k in s for k in ("多少", "统计", "总数", "数量", "有没有", "是否有"))
+    has_state_word = any(k in s for k in ("未读", "已读"))
+    has_count_word = any(k in s for k in ("几封",))
+    has_brief_like_word = any(k in s for k in ("最近", "简报", "总结", "概览", "看下", "看看", "列一下"))
+    out = has_mail_word and (
+        (has_explicit_stat_word and (not has_brief_like_word))
+        or (has_count_word and (not has_brief_like_word))
+        or (has_state_word and any(k in s for k in ("有吗", "吗", "多少", "几封", "统计", "总数")) and (not has_brief_like_word))
+    )
+    return out
+
+
+def _db_answer_calendar_info(conn: Any, user_text: str) -> str | None:
+    s = (user_text or "").strip()
+    date_key = None
+    today = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+    if any(k in s for k in ("今天", "今日", "今晚")):
+        date_key = today
+    found = find_calendar_events(conn, keyword=None, date_key=date_key, limit=50)
+    items = found.get("items") or []
+    if date_key:
+        if not items:
+            return f"我帮你查过了，{date_key} 这一天目前没有安排。要不要我顺便看看明天或本周？"
+        lines = [f"我帮你查到了，{date_key} 一共有 {len(items)} 项日程："]
+        for it in items[:8]:
+            start_iso = str(it.get("start_iso") or "")
+            end_iso = str(it.get("end_iso") or "")
+            sm = re.search(r"T([0-9]{2}:[0-9]{2})", start_iso)
+            em = re.search(r"T([0-9]{2}:[0-9]{2})", end_iso)
+            st = sm.group(1) if sm else ""
+            et = em.group(1) if em else ""
+            time_txt = f"{st}-{et}" if (st and et) else (f"{st} 起" if st else "时间待定")
+            lines.append(f"- {it.get('title')}（{time_txt}）")
+        if len(items) > 8:
+            lines.append(f"- 还有 {len(items) - 8} 项，我可以继续展开给你。")
+        lines.append("如果你愿意，我可以继续按“上午/下午”或关键词帮你筛一遍。")
+        return "\n".join(lines)
+    if not items:
+        return "我帮你查过数据库了，目前还没有可用日程记录。你可以让我先按今天或本周创建一个清单。"
+    return f"我帮你查到当前一共有 {len(items)} 项日程。你想看今天、本周，还是按关键词（比如“咨询会”）筛选？"
+
+
+def _db_answer_mail_info(conn: Any, user_text: str) -> str | None:
+    s = (user_text or "").strip()
+    wants_unread = any(k in s for k in ("未读",))
+    wants_read = any(k in s for k in ("已读",))
+    cur_all = conn.execute("SELECT COUNT(1) FROM emails")
+    total = int(cur_all.fetchone()[0])
+    cur_unread = conn.execute("SELECT COUNT(1) FROM emails WHERE COALESCE(imap_seen, 0) = 0")
+    unread = int(cur_unread.fetchone()[0])
+    read = max(0, total - unread)
+    if wants_unread and not wants_read:
+        return f"我已查询数据库：当前未读邮件 {unread} 封。"
+    if wants_read and not wants_unread:
+        return f"我已查询数据库：当前已读邮件 {read} 封。"
+    return f"我已查询数据库：邮件总数 {total}，未读 {unread}，已读 {read}。"
+
+
+def _load_memory_preferences(conn: Any) -> dict[str, Any]:
+    try:
+        snap = get_preference_snapshot(conn)
+        prefs = snap.get("preferences") if isinstance(snap, dict) else {}
+        return prefs if isinstance(prefs, dict) else {}
+    except Exception:
+        return {}
+
+
+def _apply_preference_to_start_iso(start_iso: str, prefs: dict[str, Any]) -> tuple[str, bool]:
+    """根据长期偏好调整开始时间；当前支持 avoid_morning_meetings。"""
+    raw = str(start_iso or "").strip()
+    if not raw:
+        return raw, False
+    avoid_morning = bool(prefs.get("avoid_morning_meetings"))
+    if not avoid_morning:
+        return raw, False
+    m = re.match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2})(:[0-9]{2})?([+-][0-9]{2}:[0-9]{2}|Z)?$", raw)
+    if not m:
+        return raw, False
+    date_key = m.group(1)
+    hh = int(m.group(2))
+    mm = int(m.group(3))
+    sec = m.group(4) or ":00"
+    tz = m.group(5) or ""
+    if hh >= 12:
+        return raw, False
+    return f"{date_key}T12:{mm:02d}{sec}{tz}", True
+
+
+def _apply_preference_to_ops(operations: list[dict[str, Any]], prefs: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    out: list[dict[str, Any]] = []
+    adjusted = 0
+    for op in operations:
+        if not isinstance(op, dict):
+            continue
+        item = dict(op)
+        if str(item.get("op") or "").strip().lower() == "create":
+            new_iso, changed = _apply_preference_to_start_iso(str(item.get("start_iso") or ""), prefs)
+            if changed:
+                item["start_iso"] = new_iso
+                adjusted += 1
+        out.append(item)
+    return out, adjusted
+
+
+def _handle_calendar_fast_path(conn: Any, messages: list[dict[str, str]], last_user: str, *, scope: str) -> str | None:
+    routed = route_intent(last_user)
+    intent = routed.get("intent")
+    prefs = _load_memory_preferences(conn)
+
+    # 1) 确认/取消：统一走 confirmation layer 的绑定 IDs
+    if intent == INTENT_CONFIRM:
+        return "请使用下方确认按钮执行或取消，本轮不再接受文字“确认/取消”。"
+    if intent == INTENT_CANCEL:
+        return "请使用下方确认按钮执行或取消，本轮不再接受文字“确认/取消”。"
+
+    # 2) 添加日程：仅显式添加意图触发
+    if intent == INTENT_CALENDAR_ADD:
+        inferred = svc_extract_schedule_from_text(last_user) or _find_recent_schedule_payload(messages)
+        if not inferred:
+            # 若用户是在“按你刚才的安排执行”，优先从最近 assistant 表格里恢复批量操作
+            ops = _extract_batch_from_assistant_table(messages)
+            if ops:
+                ops, adjusted_n = _apply_preference_to_ops(ops, prefs)
+                prep = execute_prepare_changes(
+                    prepare_fn=create_chat_calendar_change_batch,
+                    conn=conn,
+                    operations=ops,
+                )
+                if prep.get("ok"):
+                    pids = [int(x) for x in (prep.get("proposal_ids") or []) if x is not None]
+                    if pids:
+                        bind_proposals_for_confirmation(
+                            conn,
+                            scope=scope,
+                            proposal_ids=pids,
+                            title="batch_add_from_recent_plan",
+                            ttl_minutes=30,
+                        )
+                    preview_items = list(prep.get("affected_preview") or [])
+                    preview_items.sort(key=lambda x: str(x.get("start_iso") or ""))
+                    lines = []
+                    for it in preview_items:
+                        start_iso = str(it.get("start_iso") or "")
+                        hhmm = ""
+                        m = re.search(r"T([0-9]{2}:[0-9]{2})", start_iso)
+                        if m:
+                            hhmm = m.group(1)
+                        elif re.search(r"^[0-9]{2}:[0-9]{2}$", start_iso):
+                            hhmm = start_iso
+                        else:
+                            hhmm = start_iso
+                        lines.append(f"- {hhmm} · {it.get('title')}")
+                    if lines:
+                        tip = "\n（已按你的长期偏好“避免上午安排”自动调整时间）" if adjusted_n > 0 else ""
+                        return "我已按你刚才的安排生成待确认日程：\n" + "\n".join(lines) + tip + "\n请使用下方确认按钮执行或取消。"
+            return "我可以帮你加入日程。请补充时间和事项，比如：今天上午10点去超市。"
+        adj_iso, changed = _apply_preference_to_start_iso(str(inferred.get("start_iso") or ""), prefs)
+        if changed:
+            inferred = {**inferred, "start_iso": adj_iso}
+        created = execute_create_proposal(
+            create_fn=lambda _conn, **kw: create_chat_calendar_proposal(
+                _conn,
+                title=kw["title"],
+                start_iso=kw["start_iso"],
+                detail=kw.get("detail"),
+                end_iso=None,
+                timezone="Australia/Sydney",
+                action_id=None,
+            ),
+            conn=conn,
+            title=str(inferred.get("title") or ""),
+            start_iso=str(inferred.get("start_iso") or ""),
+            detail=None,
+        )
+        if created.get("ok"):
+            pid = created.get("proposal_id")
+            if pid is not None:
+                bind_proposals_for_confirmation(
+                    conn,
+                    scope=scope,
+                    proposal_ids=[int(pid)],
+                    title=str(inferred.get("title") or ""),
+                    ttl_minutes=30,
+                )
+            return (
+                f"我已先创建待确认提案：{inferred.get('title')} @ {inferred.get('start_iso')}。\n"
+                + ("（已按你的长期偏好“避免上午安排”自动调整时间）\n" if changed else "")
+                + "请使用下方确认按钮执行或取消。"
+            )
+        return f"创建日程提案失败：{created.get('error') or 'unknown error'}"
+
+    # 3) 删除日程
+    if intent == INTENT_CALENDAR_DELETE:
+        kw = svc_extract_delete_keyword(last_user)
+        bucket = svc_extract_delete_time_bucket(last_user)
+        date_key = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d") if any(k in last_user for k in ("今天", "今日")) else None
+        found = find_calendar_events(conn, keyword=None, date_key=date_key, limit=200)
+        items = found.get("items") or []
+        rel, anchor_kw = _extract_relative_anchor(last_user)
+        if rel and anchor_kw:
+            anchor_items = _filter_events_by_keyword(items, anchor_kw)
+            anchor = anchor_items[0] if anchor_items else None
+            if anchor:
+                anchor_start = str(anchor.get("start_iso") or "")
+                try:
+                    anchor_dt = datetime.fromisoformat(anchor_start.replace("Z", "+00:00"))
+                except ValueError:
+                    anchor_dt = None
+                if anchor_dt is not None:
+                    filtered: list[dict[str, Any]] = []
+                    for it in items:
+                        try:
+                            dt = datetime.fromisoformat(str(it.get("start_iso") or "").replace("Z", "+00:00"))
+                        except ValueError:
+                            continue
+                        if rel == "before" and dt < anchor_dt:
+                            filtered.append(it)
+                        if rel == "after" and dt > anchor_dt:
+                            filtered.append(it)
+                    items = filtered
+                    kw = ""  # 已按锚点相对筛选，不再做关键词二次过滤
+        items = _filter_events_by_time_bucket(items, bucket)
+        items = _filter_events_by_keyword(items, kw)
+        if not items:
+            return (
+                f"我查过数据库了，但还没找到与“{kw or '该条件'}”匹配的日程，先没有执行删除。"
+                "你可以再给我一个更具体的关键词或日期（比如 2026-04-28）。"
+            )
+        ops = [{"op": "delete", "event_id": int(it["event_id"])} for it in items if it.get("event_id") is not None]
+        prep = execute_prepare_changes(
+            prepare_fn=create_chat_calendar_change_batch,
+            conn=conn,
+            operations=ops,
+        )
+        if not prep.get("ok"):
+            return f"准备删除提案失败：{prep.get('error') or 'unknown error'}"
+        pids = [int(x) for x in (prep.get("proposal_ids") or []) if x is not None]
+        if pids:
+            bind_proposals_for_confirmation(
+                conn,
+                scope=scope,
+                proposal_ids=pids,
+                title="删除日程",
+                ttl_minutes=30,
+            )
+        lines = []
+        for it in prep.get("affected_preview") or []:
+            lines.append(f"- [event_id={it.get('event_id')}] {it.get('title')} @ {it.get('start_iso')}")
+        return "我帮你找到了将受影响的日程，请确认是否执行删除：\n" + "\n".join(lines) + "\n请使用下方确认按钮执行或取消。"
+
+    # 4) 日程查询
+    if intent == INTENT_CALENDAR_QUERY:
+        return _db_answer_calendar_info(conn, last_user)
+
+    return None
+
+
 def run_chat_completion(
     conn: Any,
     cfg: Settings | None,
     messages: list[dict[str, str]],
+    *,
+    scope: str = "web_shared",
 ) -> dict[str, Any]:
     cfg = cfg or settings
     conf = resolve_ai_config(conn, cfg)
@@ -931,9 +1206,9 @@ def run_chat_completion(
     chat_sys = resolve_chat_system_prompt(conn)
     deep_sys = resolve_chat_deep_prompt(conn)
     brief_defaults = chat_brief_dashboard_defaults_block(conn)
-    anchor = _build_email_anchor_block(conn)
+    anchor = build_email_anchor_block(conn)
     full_system = augment_system_prompt_with_time(
-        f"{chat_sys.strip()}\n\n{CHAT_TOOL_INSTRUCTIONS_BLOCK}\n\n{brief_defaults}\n\n{anchor}"
+        f"{chat_sys.strip()}\n\n{CHAT_TOOL_INSTRUCTIONS_BLOCK}\n\n{CONTROLLER_PROTOCOL_BLOCK}\n\n{brief_defaults}\n\n{anchor}"
     )
     api_msgs: list[dict[str, Any]] = [{"role": "system", "content": full_system}]
     for m in messages:
@@ -950,6 +1225,20 @@ def run_chat_completion(
     if len(api_msgs) < 2:
         return {"ok": False, "error": "至少需要一条非空的用户或助手消息"}
 
+    # 服务端兜底：模仿“已读/未读”那种可执行路径，降低模型遗漏工具调用导致的失败概率。
+    last_user = ""
+    for m in reversed(api_msgs):
+        if m.get("role") == "user":
+            last_user = (m.get("content") or "").strip()
+            break
+    if last_user and bool(getattr(cfg, "ai_router_v2_enabled", True)):
+        cal_reply = _handle_calendar_fast_path(conn, messages, last_user, scope=scope)
+        if cal_reply:
+            return {"ok": True, "reply": cal_reply}
+        if _is_mail_info_query(last_user):
+            db_reply = _db_answer_mail_info(conn, last_user)
+            if db_reply:
+                return {"ok": True, "reply": db_reply}
     client = make_client(conf["api_key"], conf["base_url"])
     model = conf["model"]
     use_tools = True
@@ -972,6 +1261,29 @@ def run_chat_completion(
                 for tc in tool_calls:
                     name = tc.function.name
                     out = _run_chat_tool(conn, cfg, name, tc.function.arguments or "{}")
+                    if name in ("create_calendar_proposal", "prepare_calendar_changes"):
+                        try:
+                            payload = json.loads(out or "{}")
+                        except json.JSONDecodeError:
+                            payload = {}
+                        pids: list[int] = []
+                        if name == "create_calendar_proposal":
+                            pid = payload.get("proposal_id")
+                            if pid is not None:
+                                try:
+                                    pids = [int(pid)]
+                                except (TypeError, ValueError):
+                                    pids = []
+                        else:
+                            pids = [int(x) for x in (payload.get("proposal_ids") or []) if x is not None]
+                        if pids:
+                            bind_proposals_for_confirmation(
+                                conn,
+                                scope=scope,
+                                proposal_ids=pids,
+                                title="tool_created_pending",
+                                ttl_minutes=30,
+                            )
                     if name == CHAT_TOOL_FETCH_EMAIL:
                         saw_fetch = True
                         try:
@@ -1020,6 +1332,29 @@ def run_chat_completion(
                 for tc in synthetic:
                     name = tc["function"]["name"]
                     out = _run_chat_tool(conn, cfg, name, tc["function"]["arguments"])
+                    if name in ("create_calendar_proposal", "prepare_calendar_changes"):
+                        try:
+                            payload = json.loads(out or "{}")
+                        except json.JSONDecodeError:
+                            payload = {}
+                        pids: list[int] = []
+                        if name == "create_calendar_proposal":
+                            pid = payload.get("proposal_id")
+                            if pid is not None:
+                                try:
+                                    pids = [int(pid)]
+                                except (TypeError, ValueError):
+                                    pids = []
+                        else:
+                            pids = [int(x) for x in (payload.get("proposal_ids") or []) if x is not None]
+                        if pids:
+                            bind_proposals_for_confirmation(
+                                conn,
+                                scope=scope,
+                                proposal_ids=pids,
+                                title="synthetic_tool_created_pending",
+                                ttl_minutes=30,
+                            )
                     if name == CHAT_TOOL_FETCH_EMAIL:
                         saw_fetch = True
                         try:

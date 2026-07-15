@@ -51,8 +51,33 @@ class Settings(BaseSettings):
     )
     ai_base_url: str = Field(default="https://api.deepseek.com", validation_alias=AliasChoices("AI_BASE_URL"))
     ai_model: str = Field(default="deepseek-chat", validation_alias=AliasChoices("AI_MODEL"))
+    ai_router_v2_enabled: bool = Field(default=True, validation_alias=AliasChoices("AI_ROUTER_V2_ENABLED"))
+    telegram_bot_token: str = Field(default="", validation_alias=AliasChoices("TELEGRAM_BOT_TOKEN"))
 
-    @field_validator("ai_api_key", "ai_base_url", "ai_model", mode="before")
+    # 后台定时拉取未读邮件（需已配置 IMAP）；间隔内若上一轮尚未结束则顺延，不会并发两路拉取
+    auto_fetch_enabled: bool = Field(default=True, validation_alias=AliasChoices("AUTO_FETCH_ENABLED"))
+    auto_fetch_interval_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=86_400,
+        validation_alias=AliasChoices("AUTO_FETCH_INTERVAL_SECONDS"),
+    )
+    # 单次 IMAP 未读拉取上限，缩短 SQLite 写锁占用时间；余量留给后续轮次
+    imap_fetch_limit: int = Field(
+        default=100,
+        ge=1,
+        le=2000,
+        validation_alias=AliasChoices("IMAP_FETCH_LIMIT"),
+    )
+    proactive_scan_enabled: bool = Field(default=True, validation_alias=AliasChoices("PROACTIVE_SCAN_ENABLED"))
+    proactive_scan_interval_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=86_400,
+        validation_alias=AliasChoices("PROACTIVE_SCAN_INTERVAL_SECONDS"),
+    )
+
+    @field_validator("ai_api_key", "ai_base_url", "ai_model", "telegram_bot_token", mode="before")
     @classmethod
     def strip_ai(cls, v: object) -> object:
         if isinstance(v, str):
